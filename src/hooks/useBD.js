@@ -54,26 +54,6 @@ export const useBD = () => {
         }
     }, [dispatch, mapHolidayDates]);
 
-    const saveConfig = useCallback(async(calendario) => {
-        try{
-            await calendarApi.post('/calendars', calendario);
-            return null;
-        }
-        catch (error) {
-            return error;
-        }
-    }, []);
-
-    const updateConfig = useCallback(async(_id, calendario) => {
-        try{
-            await calendarApi.put('/calendars', {_id, calendario});
-            return null;
-        }
-        catch (error) {
-            return error;
-        }
-    }, []);
-
     const deleteCalendarFetch = useCallback(async(id) => {
         try {
             const { data } = await calendarApi.delete('/calendars/'+id);
@@ -95,8 +75,6 @@ export const useBD = () => {
         //* Métodos
         startLoadingHolidays,
         startLoadingTemplates,
-        saveConfig,
-        updateConfig,
         getCalendars,
         deleteCalendarFetch,
     }

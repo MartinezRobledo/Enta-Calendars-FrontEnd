@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Alert, Box, Button, CircularProgress, Stack, TextField, Typography } from '@mui/material';
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded';
 import LinkRoundedIcon from '@mui/icons-material/LinkRounded';
+import LogoutRoundedIcon from '@mui/icons-material/LogoutRounded';
 import ScienceRoundedIcon from '@mui/icons-material/ScienceRounded';
 import { useNavigate } from 'react-router-dom';
 import { calendarApi } from '../api';
+import { useAuthStore } from '../hooks/useAuthStore';
 import { AutomationAnywhereWeekPage } from './AutomationAnywhereWeekPage';
 import { createAutomationAnywhereTestScenario } from './automationAnywhereTestScenario';
 
@@ -34,6 +36,7 @@ const connectionDetails = {
 
 export const ControlRoomModulePage = ({ name, color, logo, provider }) => {
   const navigate = useNavigate();
+  const { startLogout } = useAuthStore();
   const [form, setForm] = useState(() => ({ ...initialConnections[provider] }));
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -41,6 +44,7 @@ export const ControlRoomModulePage = ({ name, color, logo, provider }) => {
   const [snapshot, setSnapshot] = useState(null);
   const [fixedScheduleIds, setFixedScheduleIds] = useState([]);
   const [info, setInfo] = useState('');
+  const controlRoomApiKey = useRef('');
   const { endpoint, description } = connectionDetails[provider];
 
   const updateField = (field) => (event) => {
@@ -59,6 +63,7 @@ export const ControlRoomModulePage = ({ name, color, logo, provider }) => {
     try {
       const { data } = await calendarApi.post(endpoint, form);
       if (provider === 'automation-anywhere') {
+        controlRoomApiKey.current = form.apiKey;
         setSnapshot(data.snapshot);
         setFixedScheduleIds(data.snapshot.fixedScheduleIds || []);
       } else {
@@ -72,10 +77,36 @@ export const ControlRoomModulePage = ({ name, color, logo, provider }) => {
     }
   };
 
+  const leavePlanner = () => {
+    controlRoomApiKey.current = '';
+    setSnapshot(null);
+  };
+
   if (provider === 'automation-anywhere' && snapshot) {
     return (
       <AutomationAnywhereWeekPage
         snapshot={snapshot}
+        controlRoomUrl={form.controlRoomUrl}
+        onApplyBalance={snapshot.isTestScenario ? undefined : async (changes, replacementApiKey) => {
+          const apiKey = replacementApiKey || controlRoomApiKey.current;
+          const credentials = { controlRoomUrl: form.controlRoomUrl, username: form.username, apiKey };
+          let data;
+          try {
+            ({ data } = await calendarApi.post('/integrations/automation-anywhere/balance/apply', { ...credentials, changes }));
+            controlRoomApiKey.current = apiKey;
+          } catch (requestError) {
+            if (requestError.response?.status === 401) controlRoomApiKey.current = '';
+            throw requestError;
+          }
+          try {
+            const { data: current } = await calendarApi.post(endpoint, credentials);
+            setSnapshot(current.snapshot);
+            setFixedScheduleIds(current.snapshot.fixedScheduleIds || []);
+            return { ...data, refreshed: true };
+          } catch {
+            return { ...data, refreshed: false };
+          }
+        }}
         fixedScheduleIds={fixedScheduleIds}
         onFixedChange={async (ids) => {
           const previous = fixedScheduleIds;
@@ -87,9 +118,13 @@ export const ControlRoomModulePage = ({ name, color, logo, provider }) => {
             throw requestError;
           }
         }}
-        onBack={() => setSnapshot(null)}
+        onBack={leavePlanner}
+        onLogout={() => {
+          leavePlanner();
+          startLogout();
+        }}
         onRefresh={() => {
-          setSnapshot(null);
+          leavePlanner();
           setInfo('Ingresa nuevamente la API Key para actualizar los datos del Control Room.');
         }}
       />
@@ -192,17 +227,20 @@ export const ControlRoomModulePage = ({ name, color, logo, provider }) => {
           </Stack>
         </Box>
         <Typography align="center" sx={{ mt: 2, color: 'rgba(255,255,255,.46)', fontSize: 12, lineHeight: 1.5 }}>
-          Las credenciales se envían al backend para consultar la API durante esta sesión y no se almacenan de forma permanente.
+          {provider === 'automation-anywhere'
+            ? 'La API Key se mantiene en memoria mientras el planificador está abierto para consultar y aplicar los cambios que confirmes.'
+            : 'Las credenciales se envían al backend para consultar la API durante esta sesión y no se almacenan de forma permanente.'}
         </Typography>
       </Box>
 
-      <Button
-        startIcon={<ArrowBackRoundedIcon />}
-        onClick={() => navigate('/')}
-        sx={{ mt: 3, color: 'rgba(255,255,255,.72)', '&:hover': { color: '#fff', bgcolor: 'rgba(255,255,255,.08)' } }}
-      >
-        Volver a módulos
-      </Button>
+      <Stack direction="row" flexWrap="wrap" justifyContent="center" sx={{ mt: 3, gap: 1 }}>
+        <Button startIcon={<ArrowBackRoundedIcon />} onClick={() => navigate('/')} sx={{ color: 'rgba(255,255,255,.72)' }}>
+          Volver a módulos
+        </Button>
+        <Button startIcon={<LogoutRoundedIcon />} onClick={startLogout} sx={{ color: 'rgba(255,255,255,.72)' }}>
+          Cerrar sesión
+        </Button>
+      </Stack>
     </Box>
   );
 };

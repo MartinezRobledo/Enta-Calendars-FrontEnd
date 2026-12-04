@@ -6,6 +6,7 @@ import CloseIcon from '@mui/icons-material/Close';
 import { useBD } from '../../hooks';
 import { filterHolidays, normalizeByMonthday, normalizeByMonthdayDependence, recortarDiasPorConfiguracion, Rules } from './functions/Rules';
 import { actualizarCapaYDependientes } from './functions/layerCalculations';
+import { normalizeCalendarWeekdays } from '../../helpers/calendarWeekdays';
 import AutocompleteCustom from './components/AutocompleteCustom';
 import Swal from 'sweetalert2/dist/sweetalert2.js';
 import 'sweetalert2/dist/sweetalert2.min.css';
@@ -22,7 +23,14 @@ function tieneCiclo(capas, origen, destino) {
 
 export const CapasForm = ({ capaActualInicial, capasInicial, isDisabled, actualizarConfig, año, holidays }) => {
 
-const [capas, setCapas] = useState([...capasInicial]);
+const [capas, setCapas] = useState(() => capasInicial.map((capa) => ({
+  ...capa,
+  data: {
+    ...capa.data,
+    byWeekday: normalizeCalendarWeekdays(capa.data.byWeekday, capa.data.allDays),
+    byMonthdayStr: capa.data.byMonthdayStr ?? '',
+  },
+})));
 const [capaActual, setCapaActual] = useState(capaActualInicial);
 const legacyNegativeMonthdayRangesRecalculated = useRef(false);
 

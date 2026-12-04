@@ -77,6 +77,7 @@ const getCalendarBounds = (years, title) => {
 export const createCalendarExport = (calendar, extension, userName) => {
   const years = calendar.añosStore;
   const dates = getActiveDates(years);
+  const filename = calendar.titleStore.trim().replace(/[/\\:*?"<>|]/g, '_') + extension;
 
   if (extension === '.bprelease') {
     const { start, finish } = getCalendarBounds(years, calendar.titleStore);
@@ -90,7 +91,7 @@ export const createCalendarExport = (calendar, extension, userName) => {
 
     return {
       blob: createBpreleaseBlob(template),
-      filename: `${calendar.titleStore}.bprelease`,
+      filename,
     };
   }
 
@@ -104,7 +105,7 @@ export const createCalendarExport = (calendar, extension, userName) => {
 
     return {
       blob: new Blob([csvContent], { type: 'text/csv;charset=utf-8;' }),
-      filename: `${calendar.titleStore}.csv`,
+      filename,
     };
   }
 
@@ -113,7 +114,7 @@ export const createCalendarExport = (calendar, extension, userName) => {
 
     return {
       blob: new Blob([txtContent], { type: 'text/plain;charset=utf-8;' }),
-      filename: `${calendar.titleStore}.txt`,
+      filename,
     };
   }
 

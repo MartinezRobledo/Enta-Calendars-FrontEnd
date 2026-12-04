@@ -1,35 +1,18 @@
 import { Checkbox, FormControlLabel, Grid, IconButton, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
+import { CALENDAR_WEEKDAYS } from '../../../helpers/calendarWeekdays';
 
-export const SelectDays = ({byWeekday = {}, onChangeSelectDays, allDays, isDisabled, agrupar, setAgrupar }) => {
-  const tempOfWeek = {
-    'Lunes': 0,
-    'Martes': 1,
-    'Miercoles': 2,
-    'Jueves': 3,
-    'Viernes': 4,
-    'Sabado': 5,
-    'Domingo': 6
-  };
+export const SelectDays = ({byWeekday = {}, onChangeSelectDays, isDisabled, agrupar, setAgrupar }) => {
+  const selectedDays = Object.keys(byWeekday);
 
   const handleSelectAllDays = (checked) => {
-    checked
-    ? onChangeSelectDays(tempOfWeek, checked)   // Si seleccionamos todos los días, convertimos el objeto en un array de claves  
-    : onChangeSelectDays({}, checked);          // Si desmarcamos, seteamos el array vacío
+    onChangeSelectDays(checked ? Object.fromEntries(CALENDAR_WEEKDAYS) : {}, checked);
   };
 
   const handleSetWeek = (newDays) => {
-    // Filtrar claves de `tempOfWeek` que estén en `newDays`
-    const filteredObject = Object.fromEntries(
-        Object.entries(tempOfWeek).filter(([key]) => newDays.includes(key))
-    );
-
-    // Comparar la longitud del objeto filtrado con la cantidad total de claves en `tempOfWeek`
-    Object.keys(filteredObject).length === Object.keys(tempOfWeek).length
-        ? onChangeSelectDays(filteredObject, true)
-        : onChangeSelectDays(filteredObject, false);
-};
-
+    const selected = CALENDAR_WEEKDAYS.filter(([day]) => newDays.includes(day));
+    onChangeSelectDays(Object.fromEntries(selected), selected.length === CALENDAR_WEEKDAYS.length);
+  };
 
   return (
     <>
@@ -38,14 +21,14 @@ export const SelectDays = ({byWeekday = {}, onChangeSelectDays, allDays, isDisab
 
       {/* Toggle buttons para cada día de la semana */}
       <ToggleButtonGroup
-        value={Object.keys(byWeekday)} // Pasamos el array de días seleccionados
+        value={selectedDays}
         onChange={(event, newDays) => {
           handleSetWeek(newDays); // Actualizar los días seleccionados
         }}
         aria-label="Días de la semana"
         sx={{ display: 'flex', flexWrap: 'wrap' }}
       >
-        {Object.keys(tempOfWeek).map((day) => (
+        {CALENDAR_WEEKDAYS.map(([day]) => (
           <ToggleButton
             disabled={isDisabled}
             key={day}
@@ -82,7 +65,7 @@ export const SelectDays = ({byWeekday = {}, onChangeSelectDays, allDays, isDisab
             control={
               <Checkbox
                 disabled={isDisabled}
-                checked={allDays}
+                checked={selectedDays.length === CALENDAR_WEEKDAYS.length}
                 onChange={(status) => handleSelectAllDays(status.target.checked)}
                 color="primary"
               />

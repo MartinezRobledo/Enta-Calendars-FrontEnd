@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Accordion,
@@ -12,10 +12,13 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  IconButton,
   Stack,
   Tab,
   Tabs,
   TextField,
+  ToggleButton,
+  ToggleButtonGroup,
   Tooltip,
   Typography,
   FormControlLabel,
@@ -28,16 +31,45 @@ import BalanceRoundedIcon from '@mui/icons-material/BalanceRounded';
 import ScheduleRoundedIcon from '@mui/icons-material/ScheduleRounded';
 import ScienceRoundedIcon from '@mui/icons-material/ScienceRounded';
 import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded';
+import LogoutRoundedIcon from '@mui/icons-material/LogoutRounded';
+import ChevronLeftRoundedIcon from '@mui/icons-material/ChevronLeftRounded';
+import ChevronRightRoundedIcon from '@mui/icons-material/ChevronRightRounded';
 import { createAutomationAnywhereTestScenario } from './automationAnywhereTestScenario';
 import { calendarApi } from '../api';
 import { useAuthStore } from '../hooks/useAuthStore';
-import { getSelectedCalendarClient } from '../helpers/calendarClient';
+import { ALL_CALENDAR_CLIENTS, useCalendarClient } from '../helpers/calendarClient';
 
 const DAY_KEYS = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
 const DAY_LABELS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
 const MONTH_KEYS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 const EMPTY_LIST = [];
 const HOUR_HEIGHT_PX = 68;
+
+function MatrixLoadFailure({ onUnavailable }) {
+  useEffect(() => { onUnavailable('No se pudo cargar la vista 3D. Podés seguir trabajando en 2D.'); }, [onUnavailable]);
+  return null;
+}
+
+const ScheduleMatrix3D = lazy(() => import('../components/schedule-matrix/ScheduleMatrix3D')
+  .catch(() => ({ default: MatrixLoadFailure })));
+
+function PeriodNavigation({ scale, label, onShift, onToday }) {
+  const month = scale === 'month';
+  return (
+    <Stack direction="row" alignItems="center" useFlexGap gap={0.5} aria-label="Navegar períodos" role="group" sx={{ color: '#e8f1fc' }}>
+      <IconButton size="small" color="inherit" aria-label={month ? 'Mes anterior' : 'Semana anterior'} onClick={() => onShift(-1)}>
+        <ChevronLeftRoundedIcon />
+      </IconButton>
+      <Typography aria-live="polite" sx={{ textAlign: 'center', minWidth: { sm: month ? 145 : 190 }, fontWeight: 700, fontSize: 14 }}>
+        {label}
+      </Typography>
+      <IconButton size="small" color="inherit" aria-label={month ? 'Mes siguiente' : 'Semana siguiente'} onClick={() => onShift(1)}>
+        <ChevronRightRoundedIcon />
+      </IconButton>
+      <Button size="small" onClick={onToday} sx={{ color: '#ffc0a9' }}>Hoy</Button>
+    </Stack>
+  );
+}
 
 const parseDate = (value) => {
   if (!value) return null;
@@ -153,11 +185,21 @@ const getResourceIds = (schedule, activities, devices) => {
   return [...executionDeviceCounts.entries()].filter(([, count]) => count === maxCount).map(([id]) => id);
 };
 
-const getWeekDays = (weekStart) => Array.from({ length: 7 }, (_, index) => {
-  const date = new Date(weekStart);
-  date.setDate(date.getDate() + index);
+const offsetDays = (start, days) => {
+  const date = new Date(start);
+  date.setDate(date.getDate() + days);
   return date;
-});
+};
+const getWeekDays = (weekStart) => Array.from({ length: 7 }, (_, index) => offsetDays(weekStart, index));
+const getMonthDays = (date) => Array.from(
+  { length: new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate() },
+  (_, index) => new Date(date.getFullYear(), date.getMonth(), index + 1, 12),
+);
+const offsetMonths = (date, months) => {
+  const next = new Date(date.getFullYear(), date.getMonth() + months, 1, 12);
+  next.setDate(Math.min(date.getDate(), new Date(next.getFullYear(), next.getMonth() + 1, 0).getDate()));
+  return next;
+};
 
 const timeToMinutes = (value) => {
   const [hours, minutes] = String(value || '00:00').split(':').map(Number);
@@ -226,177 +268,103 @@ const ExcludedTimeRanges = ({ ranges, onChange }) => {
   );
 };
 
-const buildBalanceSuggestions = ({ schedules, occurrences, fixedScheduleIds, resources }) => {
-  const candidates = resources.filter((resource) => /^CONNECTED/.test(resource.status) && resource.defaultUsers?.length);
-  const projectedLoad = new Map(candidates.map((resource) => [String(resource.id), 0]));
-  const occupied = new Map(candidates.map((resource) => [String(resource.id), []]));
-
-  fixedScheduleIds.forEach((id) => {
-    occurrences.filter((item) => item.id === id).forEach((item) => {
-      const deviceId = item.resourceIds.find((resourceId) => projectedLoad.has(resourceId));
-      if (!deviceId || !item.duration) return;
-      projectedLoad.set(deviceId, projectedLoad.get(deviceId) + item.duration.median);
-      const start = parseDate(item.dateKey);
-      const startMinute = timeToMinutes(item.startTime);
-      start.setHours(Math.floor(startMinute / 60), startMinute % 60, 0, 0);
-      occupied.get(deviceId).push({ start, end: new Date(start.getTime() + item.duration.median * 60000) });
-    });
-  });
-
-  const movable = schedules
-    .filter((schedule) => schedule.status === 'ACTIVE' && !fixedScheduleIds.includes(schedule.id))
-    .map((schedule) => {
-      const items = occurrences.filter((item) => item.id === schedule.id);
-      const duration = items[0]?.duration?.median;
-      const source = items[0]?.resourceIds[0] || 'unassigned';
-      return { schedule, items, duration, source, weeklyMinutes: (duration || 0) * items.length };
-    })
-    .filter((item) => item.items.length && item.duration > 0)
-    .sort((a, b) => b.weeklyMinutes - a.weeklyMinutes);
-
-  const suggestions = [];
-  const assignments = [];
-  const spreadOf = (loads) => loads.length ? Math.max(...loads) - Math.min(...loads) : 0;
-  movable.forEach(({ schedule, items, duration, source }) => {
-    const feasible = candidates.filter((resource) => {
-      const deviceId = String(resource.id);
-      return items.every((item) => occupied.get(deviceId).every((entry) => {
-        const start = parseDate(item.dateKey);
-        const startMinute = timeToMinutes(item.startTime);
-        start.setHours(Math.floor(startMinute / 60), startMinute % 60, 0, 0);
-        const end = new Date(start.getTime() + duration * 60000);
-        return end <= entry.start || entry.end <= start;
-      }));
-    });
-
-    if (!feasible.length) return;
-    const beforeLoads = [...projectedLoad.values()];
-    const baselineSpread = spreadOf(beforeLoads);
-    const scored = feasible.map((resource) => {
-      const deviceId = String(resource.id);
-      const loads = [...projectedLoad.entries()].map(([id, load]) => load + (id === deviceId ? duration * items.length : 0));
-      const spread = spreadOf(loads);
-      return { resource, spread };
-    }).sort((a, b) => a.spread - b.spread);
-    const target = scored[0].resource;
-    const targetId = String(target.id);
-    assignments.push({ scheduleId: schedule.id, resourceId: targetId, resourceName: target.name });
-    projectedLoad.set(targetId, projectedLoad.get(targetId) + duration * items.length);
-    items.forEach((item) => {
-      const start = parseDate(item.dateKey);
-      const startMinute = timeToMinutes(item.startTime);
-      start.setHours(Math.floor(startMinute / 60), startMinute % 60, 0, 0);
-      occupied.get(targetId).push({ start, end: new Date(start.getTime() + duration * 60000) });
-    });
-
-    if (targetId !== source && scored[0].spread < baselineSpread) {
-      suggestions.push({
-        scheduleId: schedule.id,
-        targetId,
-        name: schedule.activityName,
-        source: resources.find((resource) => String(resource.id) === source)?.name || 'Recurso actual',
-        target: target.name,
-        startTime: items[0]?.startTime || schedule.startTime,
-        duration,
-        weeklyMinutes: duration * items.length,
-        targetRunAsUser: target.defaultUsers[0]?.username || '',
-      });
-    }
-  });
-
-  return { suggestions, assignments, eligibleResourceCount: candidates.length, movableCount: movable.length };
-};
-
-const findNextFreeSlot = ({ schedules, activities, devices, durationMinutes, excludedRanges = [] }) => {
+const findNextFreeSlot = ({ getOccurrences, lookbackDays, devices, durationMinutes, from, excludedRanges = [] }) => {
   const resources = devices.filter((device) => /^CONNECTED/.test(device.status) && device.defaultUsers?.length);
-  if (!resources.length) return { slot: null, unknownDurationCount: 0 };
+  if (!resources.length) return { slot: null, unknownDurationCount: 0, eligibleResourceCount: 0 };
 
-  const durations = getDurationBySchedule(activities);
-  const now = new Date();
   const intervalMs = 15 * 60000;
-  const firstSlot = new Date(Math.ceil(now.getTime() / intervalMs) * intervalMs);
-  const horizonEnd = new Date(firstSlot.getTime() + 7 * 86400000);
+  const firstSlot = new Date(Math.ceil(from.getTime() / intervalMs) * intervalMs);
+  const horizonEnd = offsetDays(firstSlot, 7);
   const firstDay = new Date(firstSlot.getFullYear(), firstSlot.getMonth(), firstSlot.getDate(), 12);
   const eventsByResource = new Map(resources.map((resource) => [String(resource.id), []]));
-  const scheduledDays = Array.from({ length: 8 }, (_, index) => {
-    const date = new Date(firstDay);
-    date.setDate(date.getDate() + index);
-    return date;
-  });
+  const dates = Array.from({ length: 8 + lookbackDays }, (_, index) => offsetDays(firstDay, index - lookbackDays));
   let unknownDurationCount = 0;
 
-  scheduledDays.forEach((date) => {
-    schedules.filter((schedule) => isOccurrenceOn(schedule, date)).forEach((schedule) => {
-      const duration = durations.get(schedule.id)?.median;
-      const time = timeToMinutes(schedule.startTime);
-      const startsAt = new Date(date.getFullYear(), date.getMonth(), date.getDate(), Math.floor(time / 60), time % 60);
-      const resourceIds = getResourceIds(schedule, activities, devices);
-      if (!duration) {
-        unknownDurationCount += 1;
-        return;
-      }
-      resourceIds.forEach((id) => {
-        if (eventsByResource.has(id)) eventsByResource.get(id).push({ start: startsAt, end: new Date(startsAt.getTime() + duration * 60000) });
-      });
-    });
+  getOccurrences(dates).forEach((item) => {
+    const resourceIds = item.resourceIds.map(String).filter((id) => eventsByResource.has(id));
+    if (!resourceIds.length) return;
+    const start = parseDate(item.dateKey);
+    const time = timeToMinutes(item.startTime);
+    start.setHours(Math.floor(time / 60), time % 60, 0, 0);
+    if (start >= horizonEnd) return;
+    const duration = item.duration?.median;
+    if (!item.startTime || !(duration > 0)) {
+      if (item.dateKey >= dateKey(firstDay)) unknownDurationCount++;
+      return;
+    }
+    const end = new Date(start.getTime() + duration * 60000);
+    if (end <= firstSlot) return;
+    resourceIds.forEach((id) => eventsByResource.get(id).push({ start, end }));
   });
 
-  const candidates = [];
   for (let start = firstSlot; start < horizonEnd; start = new Date(start.getTime() + intervalMs)) {
     const end = new Date(start.getTime() + durationMinutes * 60000);
     if (end > horizonEnd) break;
     if (overlapsExcludedDateRange(start, end, excludedRanges)) continue;
-    resources.forEach((resource) => {
-      const busy = eventsByResource.get(String(resource.id)).some((event) => start < event.end && end > event.start);
-      if (!busy) candidates.push({ resource, start, end });
-    });
-    if (candidates.length) break;
+    const resource = resources.find(({ id }) => eventsByResource.get(String(id)).every((event) => start >= event.end || end <= event.start));
+    if (resource) return { slot: { resource, start, end }, unknownDurationCount, eligibleResourceCount: resources.length };
   }
 
-  return { slot: candidates[0] || null, unknownDurationCount };
+  return { slot: null, unknownDurationCount, eligibleResourceCount: resources.length };
 };
 
-const findRecurringFreeSlot = ({ occurrences, selectedDayKeys, durationMinutes, devices, days, excludedRanges = [] }) => {
+const findRecurringFreeSlot = ({ occurrences, selectedDates, durationMinutes, devices, excludedRanges = [] }) => {
   const resources = devices.filter((device) => /^CONNECTED/.test(device.status) && device.defaultUsers?.length);
-  const selectedDays = days.filter((date) => selectedDayKeys.includes(dayToken(date)));
-  if (!resources.length || !selectedDays.length) return null;
+  if (!resources.length || !selectedDates.length) return null;
+
+  const windows = selectedDates.map((date) => {
+    const start = new Date(date);
+    start.setHours(0, 0, 0, 0);
+    return { start, end: offsetDays(start, 1) };
+  });
+  const busy = new Map(resources.map(({ id }) => [String(id), windows.map(() => [])]));
+  occurrences.forEach((item) => {
+    if (!item.startTime) return;
+    const start = parseDate(item.dateKey);
+    const time = timeToMinutes(item.startTime);
+    start.setHours(Math.floor(time / 60), time % 60, 0, 0);
+    const end = new Date(start.getTime() + (item.duration?.median || 60) * 60000);
+    for (const id of new Set(item.resourceIds.map(String))) {
+      const resourceDays = busy.get(id);
+      if (!resourceDays) continue;
+      windows.forEach((day, index) => {
+        if (start < day.end && end > day.start) resourceDays[index].push({ start, end });
+      });
+    }
+  });
 
   for (let startMinute = 0; startMinute <= 1440 - durationMinutes; startMinute += 15) {
     if (overlapsExcludedTime(startMinute, durationMinutes, excludedRanges)) continue;
-    for (const resource of resources) {
-      const resourceId = String(resource.id);
-      const fitsEveryDay = selectedDays.every((date) => occurrences
-        .filter((item) => item.dateKey === dateKey(date) && item.resourceIds.includes(resourceId))
-        .every((item) => {
-          const occupiedStart = timeToMinutes(item.startTime);
-          const occupiedDuration = item.duration?.median || 60;
-          return startMinute + durationMinutes <= occupiedStart
-            || occupiedStart + occupiedDuration <= startMinute;
-        }) && (() => {
-          const previousDate = new Date(date);
-          previousDate.setDate(previousDate.getDate() - 1);
-          return occurrences
-            .filter((item) => item.dateKey === dateKey(previousDate) && item.resourceIds.includes(resourceId))
-            .every((item) => {
-              const occupiedStart = timeToMinutes(item.startTime);
-              const occupiedDuration = item.duration?.median || 60;
-              const endIntoToday = occupiedStart + occupiedDuration - 1440;
-              return endIntoToday <= 0 || startMinute >= endIntoToday;
-            });
-        })());
-
-      if (fitsEveryDay) {
-        return {
-          resource,
-          startTime: `${String(Math.floor(startMinute / 60)).padStart(2, '0')}:${String(startMinute % 60).padStart(2, '0')}`,
-          dateKeys: selectedDays.map(dateKey),
-          dayKeys: selectedDayKeys,
-          durationMinutes,
-        };
-      }
+    const candidates = windows.map((day) => {
+      const start = new Date(day.start);
+      start.setHours(Math.floor(startMinute / 60), startMinute % 60, 0, 0);
+      return { start, end: new Date(start.getTime() + durationMinutes * 60000) };
+    });
+    const resource = resources.find(({ id }) => busy.get(String(id)).every((entries, index) =>
+      entries.every((entry) => candidates[index].end <= entry.start || entry.end <= candidates[index].start)
+    ));
+    if (resource) {
+      return {
+        resource,
+        startTime: minuteToTime(startMinute),
+        dateKeys: selectedDates.map(dateKey),
+        dayKeys: [...new Set(selectedDates.map(dayToken))],
+        durationMinutes,
+      };
     }
   }
   return null;
+};
+
+const getScheduleCalendarDates = (calendar, dates) => {
+  const dateId = (value) => String(value).slice(0, 10);
+  const years = new Map((calendar?.añosStore || []).map((config) => {
+    const removed = new Set((config.aditionalDaysToRemove || []).map(dateId));
+    const active = new Set([...(config.diasActivosStore || []), ...(config.aditionalDaysToAdd || [])]
+      .map(dateId).filter((id) => !removed.has(id)));
+    return [Number(config.año), active];
+  }));
+  return dates.filter((date) => years.get(date.getFullYear())?.has(dateKey(date)));
 };
 
 const findSeriesRelocations = ({ schedule, occurrences, devices }) => {
@@ -445,26 +413,51 @@ const findSeriesRelocations = ({ schedule, occurrences, devices }) => {
   };
 };
 
-export const AutomationAnywhereWeekPage = ({ snapshot, fixedScheduleIds, onFixedChange, onBack, onRefresh }) => {
+export const AutomationAnywhereWeekPage = ({
+  snapshot, fixedScheduleIds, onFixedChange, onBack, onRefresh, onLogout, controlRoomUrl, onApplyBalance,
+}) => {
+  const [matrixMode, setMatrixMode] = useState('2d');
+  const [matrixScale, setMatrixScale] = useState('week');
+  const [matrixError, setMatrixError] = useState('');
+  const handleMatrixUnavailable = useCallback((message = 'El navegador no pudo iniciar WebGL 2. La vista 2D sigue disponible.') => {
+    setMatrixError(message);
+    setMatrixMode('2d');
+  }, []);
   const [selectedResource, setSelectedResource] = useState(0);
-  const [viewedWeekStart, setViewedWeekStart] = useState(() => startOfWeek(new Date()));
+  const [viewedDate, setViewedDate] = useState(() => new Date());
+  const viewedWeekStart = useMemo(() => startOfWeek(viewedDate), [viewedDate]);
   const [highlightedSlot, setHighlightedSlot] = useState(null);
   const [testSnapshot, setTestSnapshot] = useState(null);
   const [testFixedScheduleIds, setTestFixedScheduleIds] = useState([]);
   const [savingFixed, setSavingFixed] = useState(false);
   const [fixedError, setFixedError] = useState('');
   const [balancePlan, setBalancePlan] = useState(null);
+  const [balanceConfirmation, setBalanceConfirmation] = useState(null);
+  const [balanceApiKey, setBalanceApiKey] = useState('');
+  const [balanceRequiresApiKey, setBalanceRequiresApiKey] = useState(false);
+  const [balanceApplying, setBalanceApplying] = useState(false);
+  const [balanceApplyResult, setBalanceApplyResult] = useState(null);
+  const [balanceNeedsRefresh, setBalanceNeedsRefresh] = useState(false);
+  const [balanceCalculating, setBalanceCalculating] = useState(false);
+  const [balanceError, setBalanceError] = useState('');
+  const balanceWorker = useRef(null);
   const [balancePreview, setBalancePreview] = useState(false);
+  const [balanceStep, setBalanceStep] = useState(null);
   const [calendarRefTarget, setCalendarRefTarget] = useState(null);
   const [reexecutionOpen, setReexecutionOpen] = useState(false);
   const [reexecutionDuration, setReexecutionDuration] = useState('');
   const [reexecutionResult, setReexecutionResult] = useState(null);
+  const [gapResourceIds, setGapResourceIds] = useState([]);
+  const [gapStartDate, setGapStartDate] = useState('');
+  const [gapFeedback, setGapFeedback] = useState(null);
+  const [matrixSearch, setMatrixSearch] = useState(null);
   const [relocationSchedule, setRelocationSchedule] = useState(null);
   const [relocationPlan, setRelocationPlan] = useState(null);
   const [newScheduleOpen, setNewScheduleOpen] = useState(false);
   const [newScheduleName, setNewScheduleName] = useState('Nuevo proceso');
   const [newScheduleDuration, setNewScheduleDuration] = useState('60');
-  const [newScheduleDays, setNewScheduleDays] = useState(['MON', 'TUE', 'WED', 'THU', 'FRI']);
+  const [scheduleCalendar, setScheduleCalendar] = useState(null);
+  const [newScheduleResourceIds, setNewScheduleResourceIds] = useState([]);
   const [newScheduleResult, setNewScheduleResult] = useState(null);
   const [newScheduleProposal, setNewScheduleProposal] = useState(null);
   const [excludedTimeRanges, setExcludedTimeRanges] = useState([]);
@@ -481,7 +474,7 @@ export const AutomationAnywhereWeekPage = ({ snapshot, fixedScheduleIds, onFixed
   const calendarRef = useRef(null);
   const hourGridStartRef = useRef(null);
   const { user } = useAuthStore();
-  const calendarClient = getSelectedCalendarClient() || user.name;
+  const calendarClient = useCalendarClient(ALL_CALENDAR_CLIENTS);
   const currentSnapshot = testSnapshot || snapshot;
   const isTestScenario = Boolean(currentSnapshot.isTestScenario);
   const effectiveFixedScheduleIds = currentSnapshot.isTestScenario ? testFixedScheduleIds : fixedScheduleIds;
@@ -508,7 +501,7 @@ export const AutomationAnywhereWeekPage = ({ snapshot, fixedScheduleIds, onFixed
         if (!cancelled) {
           setStoredCalendars(calendars);
           setSelectedCalendarId('');
-          setNewScheduleDays([]);
+          setScheduleCalendar(null);
         }
       })
       .catch((error) => {
@@ -522,6 +515,10 @@ export const AutomationAnywhereWeekPage = ({ snapshot, fixedScheduleIds, onFixed
   }, [newScheduleOpen, user.name, calendarClient]);
 
   const durations = useMemo(() => getDurationBySchedule(activities), [activities]);
+  const occurrenceLookbackDays = useMemo(() => {
+    const longest = [...durations.values()].reduce((max, { median }) => Math.max(max, median), 15);
+    return Math.ceil(longest / 1440);
+  }, [durations]);
   const scheduleResources = useMemo(() => new Map(schedules.map((schedule) => [schedule.id, getResourceIds(schedule, activities, devices)])), [schedules, activities, devices]);
   const resources = useMemo(() => {
     const known = [...devices];
@@ -534,7 +531,7 @@ export const AutomationAnywhereWeekPage = ({ snapshot, fixedScheduleIds, onFixed
     return !poolDevices.some((device) => device && /^CONNECTED/.test(device.status));
   }).length;
 
-  const occurrences = useMemo(() => days.flatMap((date) => schedules
+  const occurrencesForDates = useCallback((dates) => dates.flatMap((date) => schedules
     .filter((schedule) => isOccurrenceOn(schedule, date))
     .map((schedule) => {
       const startTime = manualScheduleTimes[schedule.id] || schedule.startTime;
@@ -549,16 +546,83 @@ export const AutomationAnywhereWeekPage = ({ snapshot, fixedScheduleIds, onFixed
           ? [manualScheduleResources[schedule.id]]
           : scheduleResources.get(schedule.id) || ['unassigned'],
       };
-    })), [days, schedules, durations, scheduleResources, manualScheduleTimes, manualScheduleResources]);
-  const assignmentsBySchedule = useMemo(() => new Map((balancePlan?.assignments || []).map((assignment) => [assignment.scheduleId, assignment])), [balancePlan]);
-  const displayedOccurrences = useMemo(() => balancePreview
-    ? occurrences.map((item) => {
-      const assignment = assignmentsBySchedule.get(item.id);
-      return assignment ? { ...item, resourceIds: [assignment.resourceId], balanceMoved: assignment.resourceId !== item.resourceIds[0], proposedResourceName: assignment.resourceName } : item;
+    })), [schedules, durations, scheduleResources, manualScheduleTimes, manualScheduleResources]);
+  const occurrences = useMemo(() => occurrencesForDates(days), [days, occurrencesForDates]);
+  const balanceStepCount = balancePlan?.steps.length || 0;
+  useEffect(() => () => balanceWorker.current?.terminate(), []);
+  const balanceRunning = balancePreview && balanceStep != null;
+  const balanceDelay = Math.max(95, Math.min(650, 4400 / (balanceStepCount || 1)));
+  useEffect(() => {
+    if (matrixMode !== '3d' || !balanceRunning) return undefined;
+    const timer = window.setTimeout(() => setBalanceStep((previous) => previous >= balanceStepCount ? null : previous + 1), balanceDelay);
+    return () => window.clearTimeout(timer);
+  }, [matrixMode, balanceRunning, balanceStep, balanceDelay, balanceStepCount]);
+
+  const assignmentsBySchedule = useMemo(() => {
+    const assignments = balanceStep == null ? balancePlan?.assignments : balancePlan?.steps[balanceStep - 1]?.assignments;
+    return new Map((assignments || []).map((assignment) => [assignment.scheduleId, assignment]));
+  }, [balancePlan, balanceStep]);
+  const displayOccurrences = useCallback((list) => balancePreview
+    ? list.map((item) => {
+      const assignment = assignmentsBySchedule.get(String(item.id));
+      if (!assignment) return item;
+      return {
+        ...item, resourceIds: [assignment.resourceId], startTime: assignment.startTime,
+        hour: Math.floor(timeToMinutes(assignment.startTime) / 60), balanceMoved: true,
+        proposedResourceName: assignment.resourceName,
+      };
     })
-    : occurrences, [occurrences, balancePreview, assignmentsBySchedule]);
+    : list, [balancePreview, assignmentsBySchedule]);
+  const displayedOccurrences = useMemo(() => displayOccurrences(occurrences), [occurrences, displayOccurrences]);
+
+  const matrixDates = useMemo(() => matrixScale === 'month' ? getMonthDays(viewedDate) : days, [matrixScale, viewedDate, days]);
+  const matrixDays = useMemo(() => matrixDates.map((date) => ({
+    id: dateKey(date),
+    label: matrixScale === 'month' ? String(date.getDate()) : `${DAY_LABELS[(date.getDay() + 6) % 7]} ${date.getDate()}`,
+    detail: date.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'short' }),
+  })), [matrixDates, matrixScale]);
+  const matrixResources = useMemo(() => resources.map((resource) => ({
+    id: String(resource.id),
+    label: resource.name,
+  })), [resources]);
+  const matrixOccurrences = useMemo(() => {
+    if (matrixMode !== '3d') return EMPTY_LIST;
+    const fixed = new Set(effectiveFixedScheduleIds.map(String));
+    const priorDays = Array.from({ length: occurrenceLookbackDays }, (_, index) => offsetDays(matrixDates[0], index - occurrenceLookbackDays));
+    const entries = displayOccurrences(occurrencesForDates([...priorDays, ...matrixDates])).flatMap((item) => {
+      if (!item.startTime) return [];
+      return [...new Set(item.resourceIds.map(String))].map((resourceId) => ({
+        id: `${item.id}:${item.dateKey}:${resourceId}`,
+        motionId: item.resourceIds.length === 1 ? `${item.id}:${item.dateKey}` : undefined,
+        dayId: item.dateKey,
+        resourceId,
+        startMinute: timeToMinutes(item.startTime),
+        durationMinutes: item.duration?.median ?? null,
+        title: item.activityName,
+        kind: item.balanceMoved || item.manuallyMoved ? 'proposed' : fixed.has(String(item.id)) ? 'fixed' : 'scheduled',
+      }));
+    });
+    if (matrixSearch) entries.push(...matrixSearch.entries);
+    if (newScheduleProposal) {
+      for (const dayId of newScheduleProposal.dateKeys) entries.push({
+        id: `proposal:${dayId}`,
+        dayId,
+        resourceId: String(newScheduleProposal.resource.id),
+        startMinute: timeToMinutes(newScheduleProposal.startTime),
+        durationMinutes: newScheduleProposal.durationMinutes,
+        title: newScheduleProposal.name,
+        kind: 'proposed',
+      });
+    }
+    return entries;
+  }, [matrixMode, matrixDates, occurrenceLookbackDays, displayOccurrences, occurrencesForDates, effectiveFixedScheduleIds, matrixSearch, newScheduleProposal]);
+
+  const schedulePeriodDates = matrixMode === '3d' ? matrixDates : days;
+  const newScheduleDates = useMemo(() => getScheduleCalendarDates(scheduleCalendar, schedulePeriodDates), [scheduleCalendar, schedulePeriodDates]);
+
   const laneLayouts = useMemo(() => {
     const layouts = new Map();
+    if (matrixMode !== '2d') return layouts;
     days.forEach((date) => {
       const currentDateKey = dateKey(date);
       resources.forEach((resource) => {
@@ -599,22 +663,82 @@ export const AutomationAnywhereWeekPage = ({ snapshot, fixedScheduleIds, onFixed
       });
     });
     return layouts;
-  }, [days, resources, displayedOccurrences]);
+  }, [days, resources, displayedOccurrences, matrixMode]);
 
   const activeResource = resources[selectedResource] || resources[0];
   const activeResourceId = String(activeResource?.id || 'unassigned');
   const formattedWeek = `${days[0].toLocaleDateString('es-AR', { day: 'numeric', month: 'short' })} – ${days[6].toLocaleDateString('es-AR', { day: 'numeric', month: 'short', year: 'numeric' })}`;
+  const formattedMonth = viewedDate.toLocaleDateString('es-AR', { month: 'long', year: 'numeric' });
+
+  const resetBalance = () => {
+    balanceWorker.current?.terminate();
+    balanceWorker.current = null;
+    setBalanceCalculating(false);
+    setBalanceError('');
+    setBalancePlan(null);
+    setBalancePreview(false);
+    setBalanceStep(null);
+  };
+
+  const suggestBalance = () => {
+    const in3D = matrixMode === '3d';
+    const dates = in3D ? matrixDates : days;
+    const start = new Date(dates[0]);
+    start.setHours(0, 0, 0, 0);
+    const end = offsetDays(start, dates.length);
+    const checkedDates = Array.from({ length: dates.length + occurrenceLookbackDays * 2 }, (_, index) =>
+      offsetDays(dates[0], index - occurrenceLookbackDays));
+    const fixedForBalance = [
+      ...effectiveFixedScheduleIds,
+      ...Object.keys(manualScheduleTimes),
+      ...Object.keys(manualScheduleResources),
+      ...schedules.filter((schedule) => !isTestScenario && (
+        schedule.taskType !== 'TASKBOT' || !schedule.updatedOn || schedule.repeatEnabled
+        || schedule.runAsUserIds?.length !== 1 || scheduleResources.get(schedule.id)?.includes('unassigned')
+      )).map(({ id }) => id),
+    ];
+    resetBalance();
+    setBalanceCalculating(true);
+    const worker = new Worker(new URL('../helpers/scheduleBalance.worker.js', import.meta.url), { type: 'module' });
+    balanceWorker.current = worker;
+    const finish = ({ plan, error }) => {
+      if (balanceWorker.current !== worker) return;
+      worker.terminate();
+      balanceWorker.current = null;
+      setBalanceCalculating(false);
+      if (error) { setBalanceError(error); return; }
+      setBalancePlan(plan);
+      setBalancePreview(in3D && plan.steps.length > 0);
+      setBalanceStep(in3D && plan.steps.length > 0 && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : null);
+    };
+    worker.onmessage = ({ data }) => finish(data);
+    worker.onerror = () => finish({ error: 'No se pudo calcular el balance.' });
+    worker.postMessage({
+      occurrences: occurrencesForDates(checkedDates), fixedScheduleIds: fixedForBalance,
+      resources: devices, periodStart: start, periodEnd: end, excludedRanges: excludedTimeRanges,
+    });
+  };
+
+  const navigatePeriod = (step, scale = 'week') => {
+    resetBalance();
+    setHighlightedSlot(null);
+    setCalendarRefTarget(null);
+    setViewedDate((date) => {
+      if (!step) return new Date();
+      return scale === 'month' ? offsetMonths(date, step) : offsetDays(date, step * 7);
+    });
+  };
 
   useEffect(() => {
-    if (highlightedSlot) slotHighlightRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+    if (highlightedSlot) (slotHighlightRef.current || calendarRef.current)?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
     else if (calendarRefTarget) calendarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, [highlightedSlot, viewedWeekStart, calendarRefTarget]);
 
   const showSlotOnCalendar = (slot) => {
-    setBalancePreview(false);
+    resetBalance();
     setNewScheduleProposal(null);
     setCalendarRefTarget(null);
-    setViewedWeekStart(startOfWeek(slot.start));
+    setViewedDate(slot.start);
     const resourceIndex = resources.findIndex((resource) => String(resource.id) === String(slot.resource.id));
     if (resourceIndex >= 0) setSelectedResource(resourceIndex);
     setHighlightedSlot(slot);
@@ -624,6 +748,7 @@ export const AutomationAnywhereWeekPage = ({ snapshot, fixedScheduleIds, onFixed
     setHighlightedSlot(null);
     setNewScheduleProposal(null);
     setBalancePreview(true);
+    setBalanceStep(null);
     setCalendarRefTarget((current) => current + 1);
     const firstMove = balancePlan?.suggestions[0];
     const targetIndex = resources.findIndex((resource) => String(resource.id) === String(firstMove?.targetId));
@@ -642,7 +767,7 @@ export const AutomationAnywhereWeekPage = ({ snapshot, fixedScheduleIds, onFixed
 
   const handleCalendarChange = async (calendarId) => {
     setSelectedCalendarId(calendarId);
-    setNewScheduleDays([]);
+    setScheduleCalendar(null);
     setNewScheduleResult(null);
     setCalendarError('');
     if (!calendarId) return;
@@ -651,18 +776,7 @@ export const AutomationAnywhereWeekPage = ({ snapshot, fixedScheduleIds, onFixed
     try {
       const client = storedCalendars.find((calendar) => calendar._id === calendarId)?.cliente || calendarClient;
       const { data } = await calendarApi.get(`/calendars/${encodeURIComponent(client)}/${encodeURIComponent(calendarId)}`);
-      const selectedCalendar = data.calendar;
-      const yearConfig = selectedCalendar?.añosStore?.find((year) => Number(year.año) === days[0].getFullYear());
-      if (!yearConfig) {
-        setCalendarError(`El calendario no tiene configuración para ${days[0].getFullYear()}.`);
-        return;
-      }
-      const activeDateKeys = new Set((yearConfig.diasActivosStore || []).map((value) => (
-        typeof value === 'string' ? value.slice(0, 10) : dateKey(new Date(value))
-      )));
-      const daysForCalendar = days.filter((date) => activeDateKeys.has(dateKey(date))).map(dayToken);
-      setNewScheduleDays(daysForCalendar);
-      if (!daysForCalendar.length) setCalendarError('El calendario no tiene días activos en la semana visible.');
+      setScheduleCalendar(data.calendar);
     } catch (error) {
       setCalendarError(error.response?.data?.msg || 'No se pudo leer la configuración del calendario seleccionado.');
     } finally {
@@ -698,40 +812,34 @@ export const AutomationAnywhereWeekPage = ({ snapshot, fixedScheduleIds, onFixed
     const targetStartTime = minuteToTime(Math.floor((elapsedHours * 60) / 15) * 15);
     const currentStartTime = manualScheduleTimes[scheduleId] || schedules.find((schedule) => schedule.id === scheduleId)?.startTime;
     setDraggingScheduleId('');
-    if (!currentStartTime || currentStartTime === targetStartTime) return;
-    setManualScheduleTimes((current) => ({ ...current, [scheduleId]: targetStartTime }));
-    setBalancePlan(null);
-    setBalancePreview(false);
-    setHighlightedSlot(null);
-    setNewScheduleProposal(null);
+    if (!currentStartTime || currentStartTime.slice(0, 5) === targetStartTime) return;
+    stageScheduleMove({ id: scheduleId, startTime: targetStartTime });
   };
 
   const openManualScheduleEditor = (item) => {
     const resourceId = manualScheduleResources[item.id]
       || (item.resourceIds.includes(activeResourceId) ? activeResourceId : item.resourceIds[0] || 'unassigned');
-    setManualEdit({ id: item.id, name: item.activityName, startTime: item.startTime, resourceId });
+    setManualEdit({ id: item.id, name: item.activityName, startTime: item.startTime?.slice(0, 5), resourceId });
   };
 
-  const saveManualEdit = () => {
-    if (!manualEdit) return;
-    const schedule = schedules.find((item) => item.id === manualEdit.id);
-    const originalResourceIds = scheduleResources.get(manualEdit.id) || ['unassigned'];
+  const stageScheduleMove = ({ id, startTime, resourceId }) => {
+    const schedule = schedules.find((item) => item.id === id);
+    if (!schedule) return;
 
     setManualScheduleTimes((current) => {
       const next = { ...current };
-      if (manualEdit.startTime === schedule?.startTime) delete next[manualEdit.id];
-      else next[manualEdit.id] = manualEdit.startTime;
+      if (startTime === schedule.startTime?.slice(0, 5)) delete next[id];
+      else next[id] = startTime;
       return next;
     });
-    setManualScheduleResources((current) => {
+    if (resourceId !== undefined) setManualScheduleResources((current) => {
+      const originalResourceIds = scheduleResources.get(id) || ['unassigned'];
       const next = { ...current };
-      if (originalResourceIds.length === 1 && originalResourceIds[0] === manualEdit.resourceId) delete next[manualEdit.id];
-      else next[manualEdit.id] = manualEdit.resourceId;
+      if (originalResourceIds.length === 1 && originalResourceIds[0] === resourceId) delete next[id];
+      else next[id] = resourceId;
       return next;
     });
-    setManualEdit(null);
-    setBalancePlan(null);
-    setBalancePreview(false);
+    resetBalance();
     setHighlightedSlot(null);
     setNewScheduleProposal(null);
   };
@@ -758,12 +866,443 @@ export const AutomationAnywhereWeekPage = ({ snapshot, fixedScheduleIds, onFixed
   const filteredFixedSchedules = schedules.filter((schedule) => (
     String(schedule.activityName || '').toLowerCase().includes(fixedSearch.trim().toLowerCase())
   ));
-  const manualMoveCount = new Set([...Object.keys(manualScheduleTimes), ...Object.keys(manualScheduleResources)]).size;
+  const manualMoveIds = new Set([...Object.keys(manualScheduleTimes), ...Object.keys(manualScheduleResources)]);
+  const manualMoveCount = manualMoveIds.size;
+  const pendingMoveCount = manualMoveCount + (balancePlan?.suggestions.length || 0);
+  const canReviewChanges = (isTestScenario || onApplyBalance) && pendingMoveCount > 0
+    && !balanceCalculating && !balanceApplying && (isTestScenario || !balanceNeedsRefresh);
+  const emptyBalanceMessage = balancePlan && (
+    balancePlan.limited ? 'El período supera el tamaño de búsqueda admitido.'
+      : !balancePlan.eligibleResourceCount ? 'No hay dispositivos conectados con un usuario de ejecución asignado.'
+        : !balancePlan.movableCount ? 'No hay series que se puedan mover en este período. Revisá las series inamovibles, la asignación de dispositivos y el historial de duración.'
+          : 'La búsqueda no encontró una distribución mejor con estas restricciones.'
+  );
+  const additionalResources = balancePlan?.minimumAdditionalResources || 0;
+  const capacityWarning = additionalResources
+    ? `${additionalResources === 1 ? 'Se necesita al menos 1 recurso adicional' : `Se necesitan al menos ${additionalResources} recursos adicionales`}. Faltan ${Math.ceil(balancePlan.capacityShortfallMinutes)} min de capacidad para cubrir la carga estimada del período.`
+    : '';
+
+  const openChangeConfirmation = () => {
+    if (!canReviewChanges) return;
+    setBalanceApplyResult(null);
+    const scheduleById = new Map(schedules.map((schedule) => [schedule.id, schedule]));
+    const resourceById = new Map(resources.map((resource) => [String(resource.id), resource.name]));
+    const proposedMoves = (balancePlan?.suggestions || []).map(({ scheduleId, sourceId, targetId, startTime }) =>
+      ({ scheduleId, sourceId, targetId, startTime }));
+    for (const scheduleId of manualMoveIds) {
+      const [sourceId, alternateSource] = scheduleResources.get(scheduleId) || [];
+      proposedMoves.push({
+        scheduleId,
+        sourceId: alternateSource ? undefined : sourceId,
+        targetId: manualScheduleResources[scheduleId] || sourceId,
+        startTime: manualScheduleTimes[scheduleId] || scheduleById.get(scheduleId)?.startTime?.slice(0, 5),
+      });
+    }
+    setBalanceConfirmation(proposedMoves.map((move) => {
+      const schedule = scheduleById.get(move.scheduleId);
+      let blocked;
+      if (effectiveFixedScheduleIds.includes(move.scheduleId)) blocked = 'Está marcado como inamovible.';
+      else if (schedule?.taskType !== 'TASKBOT' || schedule.status !== 'ACTIVE' || schedule.repeatEnabled
+        || !Number.isFinite(Date.parse(schedule.updatedOn))) {
+        blocked = 'Solo se pueden aplicar cambios a Task Bots activos con una revisión válida y sin repetición intradía.';
+      } else if (!/^\d+$/.test(move.sourceId || '') || !/^\d+$/.test(move.targetId || '')) {
+        blocked = 'Se necesita un dispositivo de origen y de destino identificado para esta serie.';
+      }
+      return {
+        ...move, blocked: isTestScenario ? undefined : blocked,
+        name: schedule?.activityName || move.scheduleId,
+        source: resourceById.get(move.sourceId), target: resourceById.get(move.targetId),
+        originalStartTime: schedule?.startTime?.slice(0, 5), updatedOn: schedule?.updatedOn, timeZone: schedule?.timeZone,
+      };
+    }));
+  };
+
+  const reviewTitle = 'Aplicar cambios en Control Room';
+  const requiresApiKey = !isTestScenario && balanceRequiresApiKey;
+  const needsRefresh = !isTestScenario && balanceNeedsRefresh;
+  const applyChangesButton = needsRefresh
+    ? <Button variant="contained" size="small" onClick={onRefresh}>Actualizar Control Room para aplicar</Button>
+    : (
+      <Button variant="contained" size="small" disabled={!canReviewChanges} onClick={openChangeConfirmation}>
+        {reviewTitle}{pendingMoveCount > 0 ? ` (${pendingMoveCount})` : ''}
+      </Button>
+    );
+  const blockedChanges = balanceConfirmation?.some(({ blocked }) => blocked);
+
+  const closeBalanceConfirmation = () => {
+    setBalanceApiKey('');
+    setBalanceApplyResult(null);
+    setBalanceConfirmation(null);
+  };
+
+  const applyTestBalance = (changes) => {
+    const byId = new Map(changes.map((change) => [change.scheduleId, change]));
+    const items = schedules.map((schedule) => {
+      const change = byId.get(schedule.id);
+      return change ? { ...schedule, startTime: change.startTime, previewResourceIds: [change.targetId] } : schedule;
+    });
+    setTestSnapshot({ ...currentSnapshot, schedules: { ...currentSnapshot.schedules, items } });
+    return {
+      ok: true,
+      refreshed: true,
+      results: changes.map(({ scheduleId }) => ({ scheduleId, status: 'applied' })),
+      msg: 'Los cambios se aplicaron en el calendario de prueba.',
+    };
+  };
+
+  const confirmBalance = async (event) => {
+    event.preventDefault();
+    if (!canReviewChanges || !balanceConfirmation || blockedChanges || (requiresApiKey && !balanceApiKey.trim())) return;
+    setBalanceApplying(true);
+    setBalanceApplyResult(null);
+    const apiKey = requiresApiKey ? balanceApiKey.trim() : undefined;
+    setBalanceApiKey('');
+    try {
+      const changes = balanceConfirmation.map(({ scheduleId, sourceId, targetId, originalStartTime, startTime, updatedOn }) =>
+        ({ scheduleId, sourceId, targetId, originalStartTime, startTime, updatedOn }));
+      const result = isTestScenario ? applyTestBalance(changes) : await onApplyBalance(changes, apiKey);
+      resetBalance();
+      const finished = new Set((result.results || [])
+        .filter(({ status }) => status === 'applied' || status === 'unknown').map(({ scheduleId }) => scheduleId));
+      setManualScheduleTimes((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !finished.has(id))));
+      setManualScheduleResources((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !finished.has(id))));
+      if (!isTestScenario) {
+        setBalanceRequiresApiKey(false);
+        setBalanceNeedsRefresh(!result.refreshed);
+      }
+      setBalanceApplyResult({ ...result, completed: true });
+    } catch (error) {
+      const data = error.response?.data?.ok === false ? error.response.data : null;
+      if (error.response?.status === 401 && data) {
+        setBalanceRequiresApiKey(true);
+        setBalanceApplyResult(data);
+        return;
+      }
+      if (!data) {
+        resetBalance();
+        setBalanceNeedsRefresh(true);
+      }
+      setBalanceApplyResult(data || {
+        msg: 'Se perdió la respuesta. Actualizá los datos de Control Room para comprobar qué cambios se aplicaron.',
+        completed: true,
+      });
+    } finally {
+      setBalanceApplying(false);
+    }
+  };
+
+  const balanceConfirmationDialog = (
+    <Dialog open={Boolean(balanceConfirmation)} onClose={balanceApplying ? undefined : closeBalanceConfirmation} fullWidth maxWidth="sm">
+      <Box component="form" onSubmit={confirmBalance}>
+        <DialogTitle>{reviewTitle}</DialogTitle>
+        <DialogContent dividers>
+          <Stack spacing={1.5}>
+            {isTestScenario ? (
+              <Alert severity="info">Modo de prueba. Los cambios se aplican al calendario simulado.</Alert>
+            ) : (
+              <>
+                <Typography variant="body2">{controlRoomUrl} · {balanceConfirmation?.length} schedules</Typography>
+                <Typography variant="body2">Los cambios se aplican a toda la serie de cada schedule.</Typography>
+              </>
+            )}
+            <Stack spacing={1} sx={{ maxHeight: '36vh', overflowY: 'auto' }}>
+              {balanceConfirmation?.map((move) => {
+                const result = balanceApplyResult?.results?.find(({ scheduleId }) => scheduleId === move.scheduleId);
+                const statuses = { applied: 'Aplicado', rejected: 'Rechazado', unknown: 'Sin verificar', pending: 'Pendiente', blocked: 'Bloqueado' };
+                return (
+                  <Box key={move.scheduleId} sx={{ borderBottom: '1px solid', borderColor: 'divider', pb: 0.75 }}>
+                    <Typography variant="body2" fontWeight={700}>{move.name}</Typography>
+                    <Typography variant="body2">{move.source} {move.originalStartTime} → {move.target} {move.startTime}{move.timeZone ? ` · ${move.timeZone}` : ''}</Typography>
+                    {move.blocked && <Typography variant="caption" color="error">{move.blocked}</Typography>}
+                    {result && <Typography variant="caption">{statuses[result.status]}{result.error ? ` · ${result.error}` : ''}</Typography>}
+                  </Box>
+                );
+              })}
+            </Stack>
+            {balanceApplyResult && <Alert severity={balanceApplyResult.ok ? 'success' : 'warning'}>{balanceApplyResult.msg}</Alert>}
+            {needsRefresh && <Alert severity="info">Actualizá los datos de Control Room antes de aplicar otros cambios.</Alert>}
+            {requiresApiKey && !blockedChanges && !balanceApplyResult?.completed && (
+              <TextField label="API Key de Control Room" type="password" autoComplete="new-password" required
+                value={balanceApiKey} onChange={(event) => setBalanceApiKey(event.target.value)} disabled={balanceApplying} />
+            )}
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={closeBalanceConfirmation} disabled={balanceApplying}>{balanceApplyResult?.completed ? 'Cerrar' : 'Cancelar'}</Button>
+          {needsRefresh && <Button onClick={onRefresh}>Actualizar datos</Button>}
+          {!blockedChanges && !needsRefresh && !balanceApplyResult?.completed && (
+            <Button type="submit" variant="contained" disabled={balanceApplying || (requiresApiKey && !balanceApiKey.trim())}>
+              {balanceApplying ? 'Aplicando…' : 'Aplicar en Control Room'}
+            </Button>
+          )}
+        </DialogActions>
+      </Box>
+    </Dialog>
+  );
   const connectedManualResources = resources.filter((resource) => /^CONNECTED/.test(resource.status) && resource.defaultUsers?.length);
   const currentEditResource = manualEdit && resources.find((resource) => String(resource.id) === String(manualEdit.resourceId));
   const manualEditResources = currentEditResource && !connectedManualResources.some((resource) => String(resource.id) === String(currentEditResource.id))
     ? [currentEditResource, ...connectedManualResources]
     : connectedManualResources;
+
+  const today = dateKey(new Date());
+  const searchingIn3D = matrixMode === '3d';
+  const filterSearchDevices = (ids) => ids.length ? devices.filter(({ id }) => ids.includes(String(id))) : devices;
+  const getSearchOccurrences = (dates) => {
+    const entries = occurrencesForDates(dates);
+    if (!searchingIn3D) return entries;
+    const displayed = displayOccurrences(entries);
+    if (!newScheduleProposal) return displayed;
+    const included = new Set(dates.map(dateKey));
+    return [...displayed, ...newScheduleProposal.dateKeys.filter((day) => included.has(day)).map((day) => ({
+      dateKey: day, startTime: newScheduleProposal.startTime, duration: { median: newScheduleProposal.durationMinutes },
+      resourceIds: [String(newScheduleProposal.resource.id)],
+    }))];
+  };
+  const openGapSearch = ({ dayId = '', resourceIds = [] } = {}) => {
+    const visibleStart = dayId || matrixDays[0].id;
+    setGapStartDate(searchingIn3D && visibleStart > today ? visibleStart : today);
+    setGapResourceIds(resourceIds);
+    setGapFeedback(null);
+    if (!searchingIn3D) setReexecutionResult(null);
+    setReexecutionOpen(true);
+  };
+
+  const searchGap = (event) => {
+    event.preventDefault();
+    const durationMinutes = Number(reexecutionDuration);
+    const first = searchingIn3D ? parseDate(gapStartDate) : null;
+    first?.setHours(0, 0, 0, 0);
+    const from = new Date(Math.max(Date.now(), first?.getTime() || 0));
+    const result = findNextFreeSlot({
+      getOccurrences: getSearchOccurrences, lookbackDays: occurrenceLookbackDays, devices: filterSearchDevices(gapResourceIds),
+      durationMinutes, from, excludedRanges: excludedTimeRanges,
+    });
+    if (searchingIn3D) {
+      if (!result.slot) {
+        setGapFeedback(result.eligibleResourceCount
+          ? 'No se encontró un hueco que cumpla estas condiciones. Podés ajustar la fecha, la duración o los horarios excluidos.'
+          : 'No hay recursos conectados con usuario asignado en esta selección.');
+        return;
+      }
+      const { start, end, resource } = result.slot;
+      const title = 'Hueco para reejecución';
+      const time = (date) => date.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+      const endLabel = dateKey(end) === dateKey(start) ? time(end) : `${end.toLocaleDateString('es-AR')} ${time(end)}`;
+      setMatrixSearch({
+        title, detail: `${start.toLocaleDateString('es-AR')} · ${time(start)}–${endLabel} · ${resource.name}`,
+        entries: [{
+          id: 'rerun', dayId: dateKey(start), resourceId: String(resource.id),
+          startMinute: start.getHours() * 60 + start.getMinutes(),
+          durationMinutes, title, kind: 'gap',
+          note: result.unknownDurationCount > 0 ? 'Hay ejecuciones sin duración histórica. El resultado es aproximado.' : undefined,
+        }],
+      });
+    } else {
+      setReexecutionResult({ ...result, durationMinutes });
+      setHighlightedSlot(null);
+    }
+    setReexecutionOpen(false);
+  };
+
+  const openNewScheduleSearch = ({ resourceIds = [] } = {}) => {
+    setNewScheduleResourceIds(resourceIds);
+    setSelectedCalendarId('');
+    setScheduleCalendar(null);
+    setNewScheduleResult(null);
+    setNewScheduleOpen(true);
+  };
+
+  const searchNewSchedule = () => {
+    const durationMinutes = Number(newScheduleDuration);
+    const priorDays = Array.from({ length: occurrenceLookbackDays }, (_, index) =>
+      offsetDays(schedulePeriodDates[0], index - occurrenceLookbackDays));
+    const slot = findRecurringFreeSlot({
+      occurrences: getSearchOccurrences([...priorDays, ...schedulePeriodDates]),
+      selectedDates: newScheduleDates, durationMinutes, devices: filterSearchDevices(newScheduleResourceIds), excludedRanges: excludedTimeRanges,
+    });
+    setNewScheduleResult({ slot });
+    if (searchingIn3D && slot) {
+      const title = newScheduleName.trim() || 'Nuevo proceso';
+      setMatrixSearch({
+        title, detail: `${slot.dateKeys.length} fechas · ${slot.startTime} · ${durationMinutes} min · ${slot.resource.name}`,
+        entries: slot.dateKeys.map((dayId) => ({
+          id: `new-schedule:${dayId}`, dayId, resourceId: String(slot.resource.id),
+          startMinute: timeToMinutes(slot.startTime), durationMinutes, title, kind: 'gap',
+        })),
+      });
+      setNewScheduleOpen(false);
+    }
+  };
+
+  const reexecutionDialog = (
+    <Dialog open={reexecutionOpen} onClose={() => setReexecutionOpen(false)} fullWidth maxWidth="xs"
+      PaperProps={{ component: 'form', onSubmit: searchGap }}>
+      <DialogTitle>Buscar hueco para reejecución</DialogTitle>
+      <DialogContent>
+        <Stack spacing={2}>
+          <Typography color="text.secondary">
+            {searchingIn3D
+              ? 'Buscá el primer horario estimado disponible en los 7 días siguientes a la fecha elegida.'
+              : 'Buscá el primer horario estimado disponible en los próximos 7 días.'}
+          </Typography>
+          <TextField autoFocus required fullWidth label="Duración estimada (minutos)" type="number" value={reexecutionDuration}
+            onChange={(event) => setReexecutionDuration(event.target.value)} inputProps={{ min: 1, max: 1440 }} />
+          {searchingIn3D && (
+            <>
+              <TextField required fullWidth label="Buscar desde" type="date" value={gapStartDate}
+                onChange={(event) => setGapStartDate(event.target.value)} inputProps={{ min: today }} InputLabelProps={{ shrink: true }} />
+              <Typography variant="body2" color="text.secondary">
+                {gapResourceIds.length
+                  ? `Recursos seleccionados · ${resources.filter(({ id }) => gapResourceIds.includes(String(id))).map(({ name }) => name).join(', ')}`
+                  : 'Todos los recursos conectados con usuario asignado'}
+              </Typography>
+            </>
+          )}
+          <ExcludedTimeRanges ranges={excludedTimeRanges} onChange={setExcludedTimeRanges} />
+          {searchingIn3D && gapFeedback && <Alert severity="warning">{gapFeedback}</Alert>}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={() => setReexecutionOpen(false)}>Cancelar</Button>
+        <Button type="submit" variant="contained"
+          disabled={!Number.isInteger(Number(reexecutionDuration)) || Number(reexecutionDuration) < 1 || Number(reexecutionDuration) > 1440 || (searchingIn3D && !gapStartDate)}>
+          Buscar
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+
+  const newScheduleDialog = (
+    <Dialog open={newScheduleOpen} onClose={() => setNewScheduleOpen(false)} fullWidth maxWidth="sm">
+      <DialogTitle>{searchingIn3D ? 'Buscar hueco para nuevo proceso' : 'Agregar nuevo schedule'}</DialogTitle>
+      <DialogContent>
+        <Typography sx={{ mb: 2, color: 'text.secondary' }}>
+          Elegí un calendario de Enta Calendars. La búsqueda usa sus fechas activas del período y encuentra un horario común en un mismo recurso. El resultado es una propuesta.
+        </Typography>
+        <Stack spacing={2}>
+          <TextField
+            autoFocus
+            fullWidth
+            label="Nombre del proceso"
+            value={newScheduleName}
+            onChange={(event) => { setNewScheduleName(event.target.value); setNewScheduleResult(null); }}
+          />
+          <TextField
+            fullWidth
+            label="Duración estimada (minutos)"
+            type="number"
+            value={newScheduleDuration}
+            onChange={(event) => { setNewScheduleDuration(event.target.value); setNewScheduleResult(null); }}
+            inputProps={{ min: 1, max: 1440 }}
+          />
+          <ExcludedTimeRanges ranges={excludedTimeRanges} onChange={setExcludedTimeRanges} />
+          <TextField
+            select
+            fullWidth
+            label="Calendario de Enta Calendars"
+            value={selectedCalendarId}
+            disabled={calendarLoading}
+            SelectProps={{ MenuProps: { PaperProps: { sx: { maxHeight: 360, bgcolor: '#fff', color: '#171717' } } } }}
+            onChange={(event) => handleCalendarChange(event.target.value)}
+            helperText={calendarLoading
+              ? 'Cargando calendarios…'
+              : !calendarOptions.length
+                ? 'No se encontraron calendarios de Enta Calendars.'
+                : newScheduleDates.length
+                  ? `Fechas activas en este período: ${newScheduleDates.length}`
+                  : selectedCalendarId ? 'El calendario no tiene fechas activas en este período.' : 'Seleccioná el calendario del proceso.'}
+          >
+            {!calendarOptions.length && <MenuItem disabled value="">No hay calendarios disponibles</MenuItem>}
+            {calendarOptions.map((calendar) => (
+              <MenuItem key={calendar._id} value={calendar._id}>
+                {calendar.titleStore}{calendarClient === ALL_CALENDAR_CLIENTS && ` · ${calendar.cliente}`}
+              </MenuItem>
+            ))}
+          </TextField>
+          {calendarError && <Alert severity="warning">{calendarError}</Alert>}
+          <Stack direction="row" spacing={1}>
+            <Button
+              variant="outlined"
+              startIcon={<OpenInNewRoundedIcon />}
+              onClick={openCalendarCreator}
+            >
+              Crear en Enta Calendars
+            </Button>
+            <Button disabled={calendarLoading} startIcon={<RefreshRoundedIcon />} onClick={refreshCalendars}>
+              Actualizar lista
+            </Button>
+          </Stack>
+          <Typography sx={{ color: 'text.secondary', fontSize: 12 }}>
+            Crear en Enta Calendars abre otra pestaña para conservar esta propuesta. Al volver, actualiza la lista de calendarios.
+          </Typography>
+          {newScheduleResult && (newScheduleResult.slot ? (
+            <Alert severity="success" action={<Button color="inherit" size="small" onClick={() => showNewScheduleOnCalendar(newScheduleResult.slot)}>Ver en calendario</Button>}>
+              Espacio común: {newScheduleResult.slot.resource.name} · {newScheduleResult.slot.startTime} · {newScheduleDuration} min.
+            </Alert>
+          ) : (
+            <Alert severity="warning">No se encontró un horario común para las fechas del calendario en los recursos disponibles.</Alert>
+          ))}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={() => setNewScheduleOpen(false)}>Cancelar</Button>
+        <Button
+          variant="contained"
+          disabled={calendarLoading || !selectedCalendarId || !Number.isInteger(Number(newScheduleDuration)) || Number(newScheduleDuration) < 1 || Number(newScheduleDuration) > 1440 || !newScheduleDates.length}
+          onClick={searchNewSchedule}
+        >
+          Buscar espacio
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+
+  if (matrixMode === '3d') {
+    return (
+      <Box component="main" sx={{ height: '100vh', '@supports (height: 100dvh)': { height: '100dvh' }, display: 'grid', gridTemplateRows: 'auto minmax(0, 1fr)', overflow: 'hidden', bgcolor: '#0a111c', color: '#eaf3ff' }}>
+        <Box component="header" sx={{
+          display: 'grid', alignItems: 'center', gap: 0.75, px: { xs: 1.25, sm: 2 }, py: 0.75, bgcolor: '#111a27', borderBottom: '1px solid #29394d',
+          gridTemplateColumns: { xs: 'minmax(0, 1fr) auto', md: 'minmax(0, 1fr) auto minmax(0, 1fr)' },
+          gridTemplateAreas: { xs: '"title actions" "navigation navigation"', md: '"title navigation actions"' },
+        }}>
+          <Stack direction="row" alignItems="center" useFlexGap flexWrap="wrap" gap={1.25} sx={{ gridArea: 'title' }}>
+            <Typography component="h1" sx={{ fontSize: { xs: 15, md: 17 }, fontWeight: 700 }}>Planificador 3D</Typography>
+            {isTestScenario && <Typography variant="caption" sx={{ color: '#b3c1d2' }}>Datos de prueba</Typography>}
+          </Stack>
+          <Stack direction="row" alignItems="center" justifyContent="center" useFlexGap flexWrap="wrap" gap={1} sx={{ gridArea: 'navigation' }}>
+            <ToggleButtonGroup size="small" exclusive value={matrixScale} aria-label="Escala temporal" onChange={(_event, scale) => {
+              if (scale && scale !== matrixScale) { resetBalance(); setMatrixScale(scale); }
+            }}
+              sx={{ '& .MuiToggleButton-root': { color: '#c7d5e4', borderColor: '#455367', textTransform: 'none', py: 0.45 }, '& .Mui-selected': { color: '#ffd0ba !important', bgcolor: '#3a2a29 !important' } }}>
+              <ToggleButton value="week">Semana</ToggleButton>
+              <ToggleButton value="month">Mes</ToggleButton>
+            </ToggleButtonGroup>
+            <PeriodNavigation scale={matrixScale} label={matrixScale === 'month' ? formattedMonth : formattedWeek}
+              onShift={(step) => navigatePeriod(step, matrixScale)} onToday={() => navigatePeriod(0)} />
+          </Stack>
+          <Stack direction="row" alignItems="center" justifyContent="flex-end" useFlexGap flexWrap="wrap" gap={0.5} sx={{ gridArea: 'actions' }}>
+            {applyChangesButton}
+            <Button size="small" variant="outlined" onClick={() => { setBalanceStep(null); setMatrixMode('2d'); }} sx={{ color: '#ffc0a9', borderColor: '#875e52' }}>Vista 2D</Button>
+            <IconButton aria-label="Cerrar sesión" size="small" onClick={onLogout} sx={{ color: '#eaf3ff' }}><LogoutRoundedIcon /></IconButton>
+          </Stack>
+        </Box>
+        <Suspense fallback={<Typography role="status" sx={{ p: 3 }}>Cargando vista 3D…</Typography>}>
+          <ScheduleMatrix3D days={matrixDays} resources={matrixResources} occurrences={matrixOccurrences}
+            periodLabel={matrixScale === 'month' ? 'Todo el mes' : 'Toda la semana'}
+            onUnavailable={handleMatrixUnavailable} onSearchGap={openGapSearch} onSearchSchedule={openNewScheduleSearch}
+            searchResult={matrixSearch} onClearSearch={() => setMatrixSearch(null)}
+            onBalance={suggestBalance} balancePlan={balancePlan} balanceStep={balanceStep} balanceRunning={balanceRunning}
+            balanceCalculating={balanceCalculating} balanceError={balanceError} emptyBalanceMessage={emptyBalanceMessage}
+            capacityWarning={capacityWarning}
+            balanceMoveMs={balanceDelay * 0.88} onFinishBalance={() => setBalanceStep(null)} onResetBalance={resetBalance} />
+        </Suspense>
+        {reexecutionDialog}
+        {newScheduleDialog}
+        {balanceConfirmationDialog}
+      </Box>
+    );
+  }
 
   return (
     <Box component="main" sx={{ minHeight: '100dvh', bgcolor: '#0b1018', color: '#f7f9fc', p: { xs: 2, md: 3 }, '@supports not (min-height: 100dvh)': { minHeight: '100vh' } }}>
@@ -773,7 +1312,20 @@ export const AutomationAnywhereWeekPage = ({ snapshot, fixedScheduleIds, onFixed
           <Typography component="h1" sx={{ fontSize: { xs: 24, md: 30 }, fontWeight: 700 }}>Schedules de la semana</Typography>
           <Typography sx={{ color: 'rgba(255,255,255,.62)' }}>{formattedWeek} · {schedules.length} schedules</Typography>
         </Box>
-        <Stack direction="row" spacing={1}>
+        <Stack direction="row" flexWrap="wrap" sx={{ gap: 1 }}>
+          {applyChangesButton}
+          <ToggleButtonGroup
+            size="small" exclusive value={matrixMode} aria-label="Vista del planificador"
+            onChange={(_event, mode) => {
+              if (!mode) return;
+              setMatrixError('');
+              setMatrixMode(mode);
+            }}
+            sx={{ '& .MuiToggleButton-root': { color: '#c7d5e4', borderColor: '#455367', textTransform: 'none', px: 1.25 }, '& .Mui-selected': { color: '#ffd0ba !important', bgcolor: '#3a2a29 !important' } }}
+          >
+            <ToggleButton value="2d">Vista 2D</ToggleButton>
+            <ToggleButton value="3d">Vista 3D</ToggleButton>
+          </ToggleButtonGroup>
           {!snapshot.isTestScenario && <Button startIcon={<ScienceRoundedIcon />} onClick={() => {
             if (testSnapshot) {
               setTestSnapshot(null);
@@ -783,21 +1335,22 @@ export const AutomationAnywhereWeekPage = ({ snapshot, fixedScheduleIds, onFixed
               setTestFixedScheduleIds([]);
               setTestSnapshot(createAutomationAnywhereTestScenario());
             }
-            setBalancePlan(null);
-            setBalancePreview(false);
+            resetBalance();
             setManualScheduleTimes({});
             setManualScheduleResources({});
             setManualEdit(null);
             setNewScheduleProposal(null);
             setReexecutionResult(null);
+            setMatrixSearch(null);
           }} sx={{ color: testSnapshot ? '#85e5b2' : '#fff' }}>
             {testSnapshot ? 'Salir de datos de prueba' : 'Cargar datos de prueba'}
           </Button>}
-          <Button startIcon={<ScheduleRoundedIcon />} onClick={() => { setNewScheduleResult(null); setNewScheduleOpen(true); }} sx={{ color: '#b9d7ff' }}>Agregar nuevo schedule</Button>
-          <Button startIcon={<BalanceRoundedIcon />} onClick={() => { setBalancePreview(false); setBalancePlan(buildBalanceSuggestions({ schedules, occurrences, fixedScheduleIds: effectiveFixedScheduleIds, resources: devices })); }} sx={{ color: '#ffb79d' }}>Sugerir balance</Button>
-          <Button startIcon={<ScheduleRoundedIcon />} onClick={() => setReexecutionOpen(true)} sx={{ color: '#fff' }}>Buscar hueco de reejecución</Button>
+          <Button startIcon={<ScheduleRoundedIcon />} onClick={() => openNewScheduleSearch()} sx={{ color: '#b9d7ff' }}>Agregar nuevo schedule</Button>
+          <Button startIcon={<BalanceRoundedIcon />} disabled={balanceCalculating} onClick={suggestBalance} sx={{ color: '#ffb79d' }}>Sugerir balance</Button>
+          <Button startIcon={<ScheduleRoundedIcon />} onClick={() => openGapSearch()} sx={{ color: '#fff' }}>Buscar hueco de reejecución</Button>
           <Button startIcon={<RefreshRoundedIcon />} onClick={onRefresh} sx={{ color: '#fff' }}>Actualizar datos</Button>
           <Button startIcon={<ArrowBackRoundedIcon />} onClick={onBack} sx={{ color: '#fff' }}>Volver</Button>
+          <Button startIcon={<LogoutRoundedIcon />} onClick={onLogout} sx={{ color: '#fff' }}>Cerrar sesión</Button>
         </Stack>
       </Stack>
 
@@ -819,29 +1372,36 @@ export const AutomationAnywhereWeekPage = ({ snapshot, fixedScheduleIds, onFixed
         </Alert>
       )}
 
+      {balanceCalculating && <Alert severity="info" sx={{ mb: 2 }}>Calculando balance…</Alert>}
+      {balanceError && <Alert severity="error" sx={{ mb: 2 }}>{balanceError}</Alert>}
+      {capacityWarning && <Alert severity="warning" sx={{ mb: 2 }}>{capacityWarning}</Alert>}
       {balancePlan && (
         <Alert
           severity={balancePlan.suggestions.length ? 'success' : 'info'}
           onClick={balancePlan.suggestions.length ? showBalanceOnCalendar : undefined}
-          action={balancePlan.suggestions.length > 0 && <Button color="inherit" size="small" onClick={showBalanceOnCalendar}>Ver en calendario</Button>}
-          sx={{ mb: 2, cursor: balancePlan.suggestions.length ? 'pointer' : 'default', '&:hover': balancePlan.suggestions.length ? { filter: 'brightness(1.08)' } : undefined }}
+          action={balancePlan.suggestions.length > 0 && (
+            <Stack direction="row" flexWrap="wrap" onClick={(event) => event.stopPropagation()}>
+              <Button color="inherit" size="small" onClick={showBalanceOnCalendar}>Ver en calendario</Button>
+            </Stack>
+          )}
+          sx={{ mb: 2, cursor: balancePlan.suggestions.length ? 'pointer' : 'default' }}
         >
-          <Typography sx={{ fontWeight: 700, mb: 0.5 }}>Propuesta de balance · solo simulación</Typography>
+          <Typography sx={{ fontWeight: 700, mb: 0.5 }}>Propuesta de balance</Typography>
           {balancePlan.suggestions.length ? (
             <Stack spacing={0.35}>
               {balancePlan.suggestions.slice(0, 8).map((item) => (
                 <Typography key={item.scheduleId} sx={{ fontSize: 13 }}>
-                  {item.name}: {item.source} → {item.target} · conserva {item.startTime} · ~{item.duration.toFixed(1)} min por ejecución
+                    {item.name} · {item.source} {item.originalStartTime} → {item.target} {item.startTime} · ~{item.duration.toFixed(1)} min por ejecución
                 </Typography>
               ))}
               {balancePlan.suggestions.length > 8 && <Typography sx={{ fontSize: 12 }}>y {balancePlan.suggestions.length - 8} movimientos más en la diagramación.</Typography>}
             </Stack>
           ) : (
             <Typography sx={{ fontSize: 13 }}>
-              No hay una reasignación que reduzca la diferencia de carga con los recursos conectados disponibles. Recursos aptos: {balancePlan.eligibleResourceCount}; schedules con duración histórica: {balancePlan.movableCount}.
+              {emptyBalanceMessage} Recursos aptos {balancePlan.eligibleResourceCount} · series evaluables {balancePlan.movableCount}.
             </Typography>
           )}
-          <Typography sx={{ mt: 0.75, fontSize: 12, color: 'text.secondary' }}>La propuesta conserva los horarios y las recurrencias actuales. No se modifica Automation Anywhere.</Typography>
+          <Typography sx={{ mt: 0.75, fontSize: 12, color: 'text.secondary' }}>Solapamiento estimado {Math.round(balancePlan.beforeOverlap)} → {Math.round(balancePlan.afterOverlap)} min. La propuesta conserva las fechas de recurrencia y puede ajustar el horario y el recurso.</Typography>
         </Alert>
       )}
 
@@ -854,8 +1414,8 @@ export const AutomationAnywhereWeekPage = ({ snapshot, fixedScheduleIds, onFixed
       )}
 
       {manualMoveCount > 0 && (
-        <Alert severity="info" action={<Button color="inherit" size="small" onClick={() => { setManualScheduleTimes({}); setManualScheduleResources({}); }}>Descartar movimientos</Button>} sx={{ mb: 2 }}>
-          Propuesta manual: cambiaste hora o recurso de {manualMoveCount} {manualMoveCount === 1 ? 'serie' : 'series'}. El cambio afecta todas sus ocurrencias y solo se muestra como simulación; no se aplica en Automation Anywhere.
+        <Alert severity="info" action={<Button color="inherit" size="small" onClick={() => { setManualScheduleTimes({}); setManualScheduleResources({}); resetBalance(); }}>Descartar movimientos</Button>} sx={{ mb: 2 }}>
+          Movimientos pendientes en {manualMoveCount} {manualMoveCount === 1 ? 'serie' : 'series'}. Cada cambio afecta todas las ocurrencias de la serie.
         </Alert>
       )}
 
@@ -922,10 +1482,13 @@ export const AutomationAnywhereWeekPage = ({ snapshot, fixedScheduleIds, onFixed
       )}
       {occurrences.length === 0 && <Alert severity="info" sx={{ mb: 2 }}>No se encontraron ocurrencias activas para la semana actual con las recurrencias recibidas por la API.</Alert>}
 
+      <Box ref={calendarRef} sx={{ scrollMarginTop: 24 }}>
+      {matrixError && <Alert severity="info" sx={{ mb: 1 }}>{matrixError}</Alert>}
+      <PeriodNavigation scale="week" label={formattedWeek} onShift={navigatePeriod} onToday={() => navigatePeriod(0)} />
       <Typography sx={{ mb: 1, color: 'rgba(255,255,255,.55)', fontSize: 12 }}>
         Arrastra una caja para cambiar la hora de toda la serie. Haz doble clic para editar hora y recurso con el teclado. Los cambios son propuestas; usa el botón de descartar para volver a la distribución original.
       </Typography>
-      <Box ref={calendarRef} sx={{ border: '1px solid rgba(255,255,255,.14)', borderRadius: 2, bgcolor: 'rgba(255,255,255,.035)', overflow: 'hidden', scrollMarginTop: 24 }}>
+      <Box sx={{ border: '1px solid rgba(255,255,255,.14)', borderRadius: 2, bgcolor: 'rgba(255,255,255,.035)', overflow: 'hidden' }}>
         <Box sx={{ borderBottom: '1px solid rgba(255,255,255,.12)', px: 1.5 }}>
           <Tabs
             value={Math.min(selectedResource, Math.max(0, resources.length - 1))}
@@ -1027,14 +1590,15 @@ export const AutomationAnywhereWeekPage = ({ snapshot, fixedScheduleIds, onFixed
       </Box>
 
       <Typography sx={{ mt: 1.5, color: 'rgba(255,255,255,.5)', fontSize: 12 }}>
-        Arrastra una caja a otra hora para proponer el cambio de horario de toda la serie. Las duraciones son medianas históricas; los movimientos son simulaciones y no se aplican en Control Room.
+        Arrastrá una caja para cambiar el horario de toda la serie o hacé doble clic para editar también el recurso. Las duraciones son medianas históricas.
       </Typography>
+      </Box>
 
       <Dialog open={Boolean(manualEdit)} onClose={() => setManualEdit(null)} fullWidth maxWidth="xs">
         <DialogTitle>Editar propuesta del schedule</DialogTitle>
         <DialogContent>
           <Typography sx={{ mb: 2, color: 'text.secondary' }}>
-            {manualEdit?.name} · el cambio de hora y recurso se aplicará a toda la serie solo en esta simulación.
+            {manualEdit?.name} · el cambio de hora o recurso afecta a toda la serie.
           </Typography>
           <Stack spacing={2}>
             <TextField
@@ -1064,142 +1628,25 @@ export const AutomationAnywhereWeekPage = ({ snapshot, fixedScheduleIds, onFixed
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setManualEdit(null)}>Cancelar</Button>
-          <Button variant="contained" disabled={!manualEdit?.startTime || !manualEdit?.resourceId} onClick={saveManualEdit}>
+          <Button variant="contained" disabled={!manualEdit?.startTime || !manualEdit?.resourceId} onClick={() => {
+            stageScheduleMove(manualEdit);
+            setManualEdit(null);
+          }}>
             Guardar propuesta
           </Button>
         </DialogActions>
       </Dialog>
 
-      <Dialog open={newScheduleOpen} onClose={() => setNewScheduleOpen(false)} fullWidth maxWidth="sm">
-        <DialogTitle>Agregar nuevo schedule</DialogTitle>
-        <DialogContent>
-          <Typography sx={{ mb: 2, color: 'text.secondary' }}>
-            Elige un calendario existente de Enta Calendars para definir los días de recurrencia. Buscaré un horario y recurso libre común para esos días; la propuesta no se crea en Automation Anywhere.
-          </Typography>
-          <Stack spacing={2}>
-            <TextField
-              autoFocus
-              fullWidth
-              label="Nombre del proceso"
-              value={newScheduleName}
-              onChange={(event) => { setNewScheduleName(event.target.value); setNewScheduleResult(null); }}
-            />
-            <TextField
-              fullWidth
-              label="Duración estimada (minutos)"
-              type="number"
-              value={newScheduleDuration}
-              onChange={(event) => { setNewScheduleDuration(event.target.value); setNewScheduleResult(null); }}
-              inputProps={{ min: 1, max: 1440 }}
-            />
-            <ExcludedTimeRanges ranges={excludedTimeRanges} onChange={setExcludedTimeRanges} />
-            <TextField
-              select
-              fullWidth
-              label="Calendario de Enta Calendars"
-              value={selectedCalendarId}
-              disabled={calendarLoading}
-              SelectProps={{ MenuProps: { PaperProps: { sx: { maxHeight: 360, bgcolor: '#fff', color: '#171717' } } } }}
-              onChange={(event) => handleCalendarChange(event.target.value)}
-              helperText={calendarLoading
-                ? 'Cargando calendarios…'
-                : !calendarOptions.length
-                  ? 'No se encontraron calendarios de Enta Calendars.'
-                  : newScheduleDays.length
-                    ? `${calendarOptions.length} calendarios disponibles · Días activos esta semana: ${newScheduleDays.map((key) => DAY_LABELS[DAY_KEYS.indexOf(key)]).join(', ')}`
-                    : `${calendarOptions.length} calendarios disponibles · Selecciona uno con días activos en la semana visible.`}
-            >
-              {!calendarOptions.length && <MenuItem disabled value="">No hay calendarios disponibles</MenuItem>}
-              {calendarOptions.map((calendar) => (
-                <MenuItem key={calendar._id} value={calendar._id}>{calendar.titleStore}</MenuItem>
-              ))}
-            </TextField>
-            {calendarError && <Alert severity="warning">{calendarError}</Alert>}
-            <Stack direction="row" spacing={1}>
-              <Button
-                variant="outlined"
-                startIcon={<OpenInNewRoundedIcon />}
-                onClick={openCalendarCreator}
-              >
-                Crear en Enta Calendars
-              </Button>
-              <Button disabled={calendarLoading} startIcon={<RefreshRoundedIcon />} onClick={refreshCalendars}>
-                Actualizar lista
-              </Button>
-            </Stack>
-            <Typography sx={{ color: 'text.secondary', fontSize: 12 }}>
-              Crear en Enta Calendars abre otra pestaña para conservar esta propuesta. Al volver, actualiza la lista de calendarios.
-            </Typography>
-            {newScheduleResult && (newScheduleResult.slot ? (
-              <Alert severity="success" action={<Button color="inherit" size="small" onClick={() => showNewScheduleOnCalendar(newScheduleResult.slot)}>Ver en calendario</Button>}>
-                Espacio común: {newScheduleResult.slot.resource.name} · {newScheduleResult.slot.startTime} · {newScheduleDuration} min.
-              </Alert>
-            ) : (
-              <Alert severity="warning">No se encontró un horario común libre para todos los días elegidos en esta semana.</Alert>
-            ))}
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setNewScheduleOpen(false)}>Cancelar</Button>
-          <Button
-            variant="contained"
-            disabled={calendarLoading || !selectedCalendarId || !Number.isFinite(Number(newScheduleDuration)) || Number(newScheduleDuration) <= 0 || Number(newScheduleDuration) > 1440 || !newScheduleDays.length}
-            onClick={() => {
-              const durationMinutes = Number(newScheduleDuration);
-              const slot = findRecurringFreeSlot({ occurrences, selectedDayKeys: newScheduleDays, durationMinutes, devices, days, excludedRanges: excludedTimeRanges });
-              setNewScheduleResult({ slot });
-            }}
-          >
-            Buscar espacio
-          </Button>
-        </DialogActions>
-      </Dialog>
+      {newScheduleDialog}
 
-      <Dialog open={reexecutionOpen} onClose={() => setReexecutionOpen(false)} fullWidth maxWidth="xs">
-        <DialogTitle>Buscar hueco para reejecución</DialogTitle>
-        <DialogContent>
-          <Typography sx={{ mb: 2, color: 'text.secondary' }}>Indica cuánto estimas que durará y buscaré el próximo espacio en los dispositivos conectados durante los próximos 7 días.</Typography>
-          <TextField
-            autoFocus
-            fullWidth
-            label="Duración estimada (minutos)"
-            type="number"
-            value={reexecutionDuration}
-            onChange={(event) => setReexecutionDuration(event.target.value)}
-            inputProps={{ min: 1, max: 1440 }}
-          />
-          <Box sx={{ mt: 2 }}>
-            <ExcludedTimeRanges ranges={excludedTimeRanges} onChange={setExcludedTimeRanges} />
-          </Box>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setReexecutionOpen(false)}>Cancelar</Button>
-          <Button
-            variant="contained"
-            disabled={!Number.isFinite(Number(reexecutionDuration)) || Number(reexecutionDuration) <= 0 || Number(reexecutionDuration) > 1440}
-            onClick={() => {
-              const durationMinutes = Number(reexecutionDuration);
-              const effectiveSchedules = schedules.map((schedule) => {
-                const effectiveSchedule = { ...schedule };
-                if (manualScheduleTimes[schedule.id]) effectiveSchedule.startTime = manualScheduleTimes[schedule.id];
-                if (manualScheduleResources[schedule.id]) effectiveSchedule.previewResourceIds = [manualScheduleResources[schedule.id]];
-                return effectiveSchedule;
-              });
-              const result = findNextFreeSlot({ schedules: effectiveSchedules, activities, devices, durationMinutes, excludedRanges: excludedTimeRanges });
-              setReexecutionResult({ ...result, durationMinutes });
-              setReexecutionOpen(false);
-            }}
-          >
-            Buscar
-          </Button>
-        </DialogActions>
-      </Dialog>
+      {reexecutionDialog}
+      {balanceConfirmationDialog}
 
       <Dialog open={Boolean(relocationSchedule)} onClose={() => setRelocationSchedule(null)} fullWidth maxWidth="sm">
         <DialogTitle>Reubicar serie completa</DialogTitle>
         <DialogContent>
           <Typography sx={{ mb: 1.5, color: 'text.secondary' }}>
-            {relocationSchedule?.activityName} · se conserva la recurrencia y se busca un horario común para todas sus ocurrencias de esta semana. La propuesta no cambia Control Room.
+            {relocationSchedule?.activityName} · elegí un horario común para las ocurrencias de esta semana. Se conserva la recurrencia de la serie.
           </Typography>
           {relocationPlan?.suggestions.length ? (
             <Stack spacing={1}>
@@ -1210,6 +1657,12 @@ export const AutomationAnywhereWeekPage = ({ snapshot, fixedScheduleIds, onFixed
                     Cambio de horario: {item.deltaMinutes} min · duración mediana: {item.duration.toFixed(1)} min
                     {item.runAsUser ? ` · usuario de ejecución: ${item.runAsUser}` : ''}
                   </Typography>
+                  <Button size="small" onClick={() => {
+                    stageScheduleMove({ id: relocationSchedule.id, startTime: item.startTime, resourceId: String(item.resource.id) });
+                    setRelocationSchedule(null);
+                  }}>
+                    Elegir horario
+                  </Button>
                 </Box>
               ))}
             </Stack>

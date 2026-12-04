@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Alert, Box, Button, CircularProgress, Paper, Stack, Typography } from '@mui/material';
+import { Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Paper, Stack, TextField, Typography } from '@mui/material';
+import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded';
 import BusinessRoundedIcon from '@mui/icons-material/BusinessRounded';
 import { calendarApi } from '../api';
@@ -10,6 +11,10 @@ export const CalendarClientSelectionPage = () => {
   const [clients, setClients] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [createOpen, setCreateOpen] = useState(false);
+  const [clientName, setClientName] = useState('');
+  const [createError, setCreateError] = useState('');
+  const [saving, setSaving] = useState(false);
   const navigate = useNavigate();
 
   const loadClients = useCallback(async () => {
@@ -32,6 +37,20 @@ export const CalendarClientSelectionPage = () => {
     navigate('/monitor');
   };
 
+  const handleCreate = async (event) => {
+    event.preventDefault();
+    setSaving(true);
+    setCreateError('');
+    try {
+      const { data } = await calendarApi.post('/calendars/clients', { name: clientName });
+      openClient(data.client);
+    } catch (requestError) {
+      setCreateError(requestError.response?.data?.msg || 'No se pudo crear el cliente.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <Box sx={{ minHeight: '100dvh', p: { xs: 2, md: 5 }, bgcolor: 'background.default', color: 'text.primary' }}>
       <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: { xs: 4, md: 7 } }}>
@@ -40,17 +59,26 @@ export const CalendarClientSelectionPage = () => {
       </Stack>
 
       <Box sx={{ maxWidth: 1040, mx: 'auto' }}>
-        <Typography variant="h3" sx={{ fontWeight: 700, mb: 1, fontSize: { xs: 30, md: 42 } }}>
-          Elegí un cliente
-        </Typography>
-        <Typography color="text.secondary" sx={{ mb: 4 }}>
-          Seleccioná el conjunto de calendarios con el que querés trabajar.
-        </Typography>
+        <Stack direction={{ xs: 'column', sm: 'row' }} alignItems={{ sm: 'center' }} justifyContent="space-between" spacing={2} sx={{ mb: 4 }}>
+          <Box>
+            <Typography variant="h3" sx={{ fontWeight: 700, mb: 1, fontSize: { xs: 30, md: 42 } }}>
+              Elegí un cliente
+            </Typography>
+            <Typography color="text.secondary">Seleccioná el conjunto de calendarios con el que querés trabajar.</Typography>
+          </Box>
+          <Button variant="contained" startIcon={<AddRoundedIcon />} onClick={() => {
+            setClientName('');
+            setCreateError('');
+            setCreateOpen(true);
+          }}>
+            Nuevo cliente
+          </Button>
+        </Stack>
 
         {loading && <Stack alignItems="center" sx={{ py: 8 }}><CircularProgress /></Stack>}
         {error && <Alert severity="error" action={<Button color="inherit" onClick={loadClients}>Reintentar</Button>}>{error}</Alert>}
         {!loading && !error && clients.length === 0 && (
-          <Alert severity="info">No hay clientes con calendarios disponibles.</Alert>
+          <Alert severity="info">Todavía no hay clientes. Creá uno para empezar.</Alert>
         )}
 
         {!loading && !error && clients.length > 0 && (
@@ -87,6 +115,20 @@ export const CalendarClientSelectionPage = () => {
           </Box>
         )}
       </Box>
+      <Dialog open={createOpen} onClose={saving ? undefined : () => setCreateOpen(false)} fullWidth maxWidth="xs">
+        <Box component="form" onSubmit={handleCreate}>
+          <DialogTitle>Nuevo cliente</DialogTitle>
+          <DialogContent>
+            <TextField autoFocus required fullWidth margin="dense" label="Nombre del cliente" value={clientName}
+              inputProps={{ maxLength: 100 }} onChange={(event) => setClientName(event.target.value)} disabled={saving} />
+            {createError && <Alert severity="error" sx={{ mt: 1 }}>{createError}</Alert>}
+          </DialogContent>
+          <DialogActions>
+            <Button disabled={saving} onClick={() => setCreateOpen(false)}>Cancelar</Button>
+            <Button type="submit" variant="contained" disabled={saving || !clientName.trim()}>Crear cliente</Button>
+          </DialogActions>
+        </Box>
+      </Dialog>
     </Box>
   );
 };

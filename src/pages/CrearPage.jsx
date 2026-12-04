@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Alert, Box, Grid } from "@mui/material"
 import { Navbar, CalendarForm } from "../components"
 import { useBD, useConfigStore, useUiStore } from "../hooks"
-import { SpinModal } from "../components/spinner/spinModal";
+import { SpinModal } from "../components/spinner/SpinModal";
 import 'sweetalert2/dist/sweetalert2.min.css';
 
 export const CrearPage = () => {

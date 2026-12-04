@@ -17,6 +17,8 @@ export const useConfigEditStore = ()=> {
         añosStore,
         indexAñoStore,
         cliente,
+        configurationRevision,
+        usageCount,
         _id,
         isDisabled,
     } = useSelector( state => state.configEdit ); // Accede a configSlice de edicion
@@ -51,6 +53,8 @@ export const useConfigEditStore = ()=> {
         añosStore,
         indexAñoStore,
         cliente,
+        configurationRevision,
+        usageCount,
         _id,
         isDisabled,
 

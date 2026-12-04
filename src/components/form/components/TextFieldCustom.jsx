@@ -29,13 +29,7 @@ export const TextFieldCustom = ({ byMonthdayStr, onChangeByMonthdays, isDisabled
   };
 
   const handleBlur = () => {
-    // Validar entrada final al perder foco
-    const isValid = validateInput(byMonthdayStr, maxDaysInMonth);
-    setIsInvalid(!isValid);
-
-    if (isValid) {
-      onChangeByMonthdays(byMonthdayStr); // Pasar el valor al padre
-    }
+    setIsInvalid(!validateInput(byMonthdayStr, maxDaysInMonth));
   };
 
   const handleKeyDown = (event) => {

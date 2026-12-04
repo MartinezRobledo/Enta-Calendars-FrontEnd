@@ -6,7 +6,8 @@ import { SelectDays } from "./components/SelectDays";
 import { TextFieldCustom } from "./components/TextFieldCustom";
 
 export const Form = ({ data, actualizarDatosCapa, isDisabled }) => {
-  const { initCalendar, finishCalendar, byWeekday = {}, byMonthdayStr, allDays, agrupar, withHolidays } = data;
+  const { initCalendar, finishCalendar, byWeekday = {}, byMonthday, byMonthdayStr, agrupar, withHolidays } = data;
+  const monthdayRule = byMonthdayStr || (byMonthday || []).join(', ');
 
   // Memorizar configuraciones específicas para cada componente
   const initCalendarProps = useMemo(() => ({
@@ -29,17 +30,16 @@ export const Form = ({ data, actualizarDatosCapa, isDisabled }) => {
     setAgrupar: (checked) => 
       actualizarDatosCapa({ agrupar: checked }),
     byWeekday,
-    allDays,
     isDisabled,
     agrupar,
-  }), [byWeekday, allDays, agrupar, actualizarDatosCapa, isDisabled]);
+  }), [byWeekday, agrupar, actualizarDatosCapa, isDisabled]);
 
   const textFieldProps = useMemo(() => ({
-    byMonthdayStr,
+    byMonthdayStr: monthdayRule,
     onChangeByMonthdays: (monthdays) =>
       actualizarDatosCapa({ byMonthdayStr: monthdays }),
     isDisabled,
-  }), [byMonthdayStr, actualizarDatosCapa, isDisabled]);
+  }), [monthdayRule, actualizarDatosCapa, isDisabled]);
 
   const switchCustomProps = useMemo(() => ({
     withHolidays,

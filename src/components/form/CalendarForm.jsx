@@ -12,9 +12,9 @@ import 'sweetalert2/dist/sweetalert2.min.css';
 import Calendar from '../calendar/Calendar';
 import { CapasForm } from './CapasForm';
 import { ActionButtons } from './components/ActionButtons';
-import { crear, guardar } from './functions/calendarsFunctions';
 import { CALENDAR_EXPORT_FORMATS, createCalendarExport } from './functions/calendarExports';
 import { useCalendarClient } from '../../helpers/calendarClient';
+import { calendarApi } from '../../api';
 
 export const CalendarForm = ({
   titleStore, 
@@ -27,6 +27,8 @@ export const CalendarForm = ({
   disabled,
   _id,
   cliente: clienteOriginal = '',
+  configurationRevision,
+  usageCount,
 }) => {
 
 const downloadCalendarFile = ({ blob, filename }) => {
@@ -53,7 +55,7 @@ const manualDayInYear = (value, year) => {
     : null;
 };
 
-const { holidays, getCalendars, saveConfig, updateConfig } = useBD();
+const { holidays, getCalendars } = useBD();
 const { user } = useAuthStore();
 const selectedClient = useCalendarClient(user.name);
 const calendarClient = clienteOriginal || selectedClient || user.name;
@@ -84,6 +86,9 @@ const indexAñoRef = useRef(indexaño);
 const añosRef = useRef(añosActivos);
 
 const [showButtons, setShowButtons] = useState(false);
+const [revision, setRevision] = useState(configurationRevision);
+const [sharedUsage, setSharedUsage] = useState(usageCount);
+const [saving, setSaving] = useState(false);
 
 const currentYearConfig = añosActivos[indexaño];
 const previousCalendarYearIndex = añosActivos.findIndex((year) =>
@@ -108,68 +113,52 @@ const formDataIsValid = currentYearConfig
   && capaActual < currentYearConfig.capasStore.length
   && currentYearConfig.capasStore.every((capa) => capa?.data && Array.isArray(capa.dias) && Array.isArray(capa.esPadre));
 
+const saveCalendar = async (editing) => {
+  if (!validarFormulario() || saving) return;
+  setSaving(true);
+  const calendario = { cliente: calendarClient, titleStore: title.trim(), añosStore: añosActivos, configurationRevision: revision };
+  try {
+    if (editing) {
+      const { data } = await calendarApi.put('/calendars', { _id, calendario });
+      setRevision(data.calendar.configurationRevision);
+      setSharedUsage(data.calendar.usageCount);
+    } else {
+      try {
+        await calendarApi.post('/calendars', calendario);
+      } catch (error) {
+        const duplicate = error.response?.data?.duplicate;
+        if (!duplicate) throw error;
+        const { isConfirmed } = await Swal.fire({
+          icon: 'question',
+          title: 'Esta configuración ya existe',
+          text: `¿Querés reutilizar «${duplicate.titleStore}» de ${duplicate.cliente} como «${calendario.titleStore}»?`,
+          showCancelButton: true,
+          confirmButtonText: 'Reutilizar calendario',
+          cancelButtonText: 'Cancelar',
+        });
+        if (!isConfirmed) return;
+        await calendarApi.post('/calendars/link', { sourceId: duplicate._id, cliente: calendarClient, titleStore: calendario.titleStore });
+      }
+    }
+    Swal.fire({ icon: 'success', title: 'Calendario guardado', text: calendario.titleStore, confirmButtonText: 'Entendido' });
+    getCalendars({ client: calendarClient });
+  } catch (error) {
+    Swal.fire('No se pudo guardar el calendario', error.response?.data?.msg || 'Intentalo nuevamente.', 'error');
+  } finally {
+    setSaving(false);
+  }
+};
+
 const actions = [
   {
     key: 'Crear',
     icon: <EditCalendarIcon />,
-    handler: async() => {
-      const validado = validarFormulario();
-      if(!validado) return;
-
-      const response = await crear(title, añosActivos, calendarClient, saveConfig);
-      if(!response.ok) {
-        Swal.fire({
-          icon: 'error',
-          title: 'No se pudo crear el calendario',
-          text: response.msg.response.data.msg,
-          confirmButtonText: 'Entendido',
-          buttonsStyling: true, // Permite personalizar el estilo del botón
-          confirmButtonColor: '#ff8a00'
-        });
-        return;
-      }
-
-      Swal.fire({
-        icon: 'success',
-        title: 'Se creó exitosamente el calendario',
-        text: 'Guardado como: '+title,
-        confirmButtonText: 'Entendido',
-        buttonsStyling: true, // Permite personalizar el estilo del botón
-        confirmButtonColor: '#ff8a00'
-      });
-      getCalendars({ client: calendarClient });
-    }
+    handler: () => saveCalendar(false),
   },
   {
     key: 'Guardar',
     icon: <SaveAsIcon />,
-    handler: async() => {
-      const validado = validarFormulario();
-      if(!validado) return;
-
-      const response = await guardar(_id, title, añosActivos, calendarClient, updateConfig);
-      if(!response.ok) {
-        Swal.fire({
-          icon: 'error',
-          title: 'No se pudo guardar el calendario',
-          text: response.msg.response.data.msg,
-          confirmButtonText: 'Entendido',
-          buttonsStyling: true, // Permite personalizar el estilo del botón
-          confirmButtonColor: '#ff8a00'
-        });
-        return;
-      }
-
-      Swal.fire({
-        icon: 'success',
-        title: response.msg,
-        text: 'Guardado como: '+title,
-        confirmButtonText: 'Entendido',
-        buttonsStyling: true, // Permite personalizar el estilo del botón
-        confirmButtonColor: '#ff8a00'
-      });
-      getCalendars({ client: calendarClient });
-    }
+    handler: () => saveCalendar(true),
   },
   {
     key: 'Exportar',
@@ -324,6 +313,11 @@ if (!formDataIsValid) {
 
   return (
     <Grid container direction="column" sx={{ width: '100%', minWidth: 0 }}>
+      {sharedUsage > 1 && (
+        <Alert severity="info" sx={{ mx: { xs: 1, md: 2 }, mt: 2 }}>
+          Las reglas de este calendario se comparten con otros clientes. El nombre se guarda solo para {calendarClient}.
+        </Alert>
+      )}
       <Grid container item sx={{ flex: 1, width: '100%', minWidth: 0, p: { xs: 1, md: 2 } }}>
         <Grid item xs={12} md={6} xl={4} sx={{ minWidth: 0 }}>
 
@@ -371,6 +365,7 @@ if (!formDataIsValid) {
             placeholder="Ingrese nombre del calendario"
             value={title}
             type="text"
+            inputProps={{ maxLength: 200 }}
             onChange={(e) => setTitle(e.target.value)}
             onBlur={handleBlur} // Actualiza la referencia cuando el input pierde el foco
             sx={{
@@ -439,7 +434,7 @@ if (!formDataIsValid) {
               </div>
               :
               <ButtonGroup>
-                <ActionButtons Buttons={actions} isDisabled={isDisabled}/>
+                <ActionButtons Buttons={actions} isDisabled={isDisabled || saving}/>
               </ButtonGroup>
             }
         </Grid>

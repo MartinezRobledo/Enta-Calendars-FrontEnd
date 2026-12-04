@@ -42,6 +42,8 @@ export const configEditSlice = createSlice({
             state.isDisabled = false;
             state._id = payload._id;
             state.cliente = payload.cliente || '';
+            state.configurationRevision = payload.configurationRevision;
+            state.usageCount = payload.usageCount;
         },
         onChangeTitle: (state, { payload }) => {
             state.titleStore = payload;

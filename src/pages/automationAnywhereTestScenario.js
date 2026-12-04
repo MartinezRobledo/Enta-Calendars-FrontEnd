@@ -1,5 +1,14 @@
 const DAY_KEYS = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
 
+const longRuns = new Map([
+  [8, { label: 'Conciliación histórica', minutes: 390, start: '02:15', days: ['TUE', 'SAT'] }],
+  [27, { label: 'Migración de reportes', minutes: 560, start: '08:20', days: ['WED'] }],
+  [45, { label: 'Procesamiento masivo', minutes: 725, start: '11:10', days: ['MON', 'THU'] }],
+  [63, { label: 'Copia nocturna', minutes: 910, start: '19:30', days: ['FRI'] }],
+  [83, { label: 'Reconstrucción de datos', minutes: 1080, start: '16:00', days: ['TUE'] }],
+  [95, { label: 'Migración multidiaria', minutes: 1620, start: '20:00', days: ['SUN'] }],
+]);
+
 const asDate = (date) => {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
@@ -25,7 +34,7 @@ export const createAutomationAnywhereTestScenario = () => {
   const monday = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 12);
   monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
   const startDate = new Date(monday);
-  startDate.setDate(startDate.getDate() - 56);
+  startDate.setDate(startDate.getDate() - 126);
   const devices = Array.from({ length: 10 }, (_, index) => ({
     id: `test-device-${index + 1}`,
     name: `Robot ${String(index + 1).padStart(2, '0')}`,
@@ -46,15 +55,16 @@ export const createAutomationAnywhereTestScenario = () => {
     Array.from({ length: count }, (_, localIndex) => {
       globalIndex += 1;
       const id = `test-schedule-${String(globalIndex).padStart(3, '0')}`;
+      const longRun = longRuns.get(globalIndex);
       const startMinute = 20 + localIndex * 144 + ((deviceIndex * 13 + localIndex * 7) % 19);
       const hour = Math.floor(startMinute / 60);
       const minute = startMinute % 60;
       const profileBase = deviceIndex < 3 ? 126 : deviceIndex < 6 ? 108 : 91;
-      const duration = profileBase + ((globalIndex * 17) % 37);
-      const scheduleType = globalIndex % 5 === 0 ? 'WEEKLY' : 'DAILY';
+      const duration = longRun?.minutes ?? (profileBase + ((globalIndex * 17) % 37));
+      const scheduleType = longRun || globalIndex % 5 === 0 ? 'WEEKLY' : 'DAILY';
       schedules.push({
         id,
-        activityName: `Proceso ${String(globalIndex).padStart(3, '0')}`,
+        activityName: longRun?.label ?? `Proceso ${String(globalIndex).padStart(3, '0')}`,
         fileId: `test-file-${String(globalIndex).padStart(3, '0')}`,
         scheduleType,
         taskType: 'RUN_TASK',
@@ -63,10 +73,10 @@ export const createAutomationAnywhereTestScenario = () => {
         endDate: '',
         repeatEnabled: true,
         dailyRecurrence: scheduleType === 'DAILY' ? { interval: 1 } : null,
-        weeklyRecurrence: scheduleType === 'WEEKLY' ? { interval: 1, daysOfWeek: DAY_KEYS } : null,
+        weeklyRecurrence: scheduleType === 'WEEKLY' ? { interval: 1, daysOfWeek: longRun?.days ?? DAY_KEYS } : null,
         monthlyDateRecurrence: null,
         nextRun: '',
-        startTime: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+        startTime: longRun?.start ?? `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
         runAsUserIds: [device.defaultUsers[(globalIndex + localIndex) % device.defaultUsers.length].id],
       });
       activities.push(...makeHistory(id, globalIndex, duration));

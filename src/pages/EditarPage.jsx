@@ -1,7 +1,7 @@
 import { Grid } from "@mui/material"
 import { Navbar, CalendarForm } from "../components"
 import { useBD, useConfigEditStore, useUiStore } from "../hooks"
-import { SpinModal } from "../components/spinner/spinModal";
+import { SpinModal } from "../components/spinner/SpinModal";
 import 'sweetalert2/dist/sweetalert2.min.css';
 import { Navigate } from 'react-router-dom';
 
@@ -12,6 +12,8 @@ export const EditarPage = () => {
     añosStore,
     indexAñoStore,
     cliente,
+    configurationRevision,
+    usageCount,
     changeTitle,
     changeAñosStore,
     changeIndexAño,
@@ -60,6 +62,8 @@ export const EditarPage = () => {
             disabled={isDisabled}
             _id={_id}
             cliente={cliente}
+            configurationRevision={configurationRevision}
+            usageCount={usageCount}
           />
         </Grid>
       </Grid>

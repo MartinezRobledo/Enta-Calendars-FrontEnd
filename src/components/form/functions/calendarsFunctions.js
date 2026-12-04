@@ -1,89 +1,5 @@
 import { eachDayOfInterval, isSameDay } from "date-fns";
 
-export const crear = async(title, añosActivos, user, saveConfig) => {
-    const diasFinales = [
-        ...new Set(
-            añosActivos.flatMap(año => [...año.diasActivosStore, ...año.aditionalDaysToAdd])
-        ),
-        ].filter(day => {
-        // Verificar si el día no está en aditionalDaysToRemove
-        return !añosActivos.some(año =>
-            año.aditionalDaysToRemove.some(removedDay =>
-            new Date(day).getTime() === new Date(removedDay).getTime()
-            ));
-        });
-
-    //Generar Hash para ID con días finales
-    const idBD = await generarHashCalendario(diasFinales, user);
-    const calendario = {
-        _id: idBD,
-        cliente: user,
-        titleStore: title,
-        añosStore: añosActivos,
-        fechaActualizacion: new Date(),
-    }
-
-    //Guardar las Capas del Store en la base de datos
-    const error = await saveConfig(calendario);
-    if(error)
-        return {ok:false, msg:error};
-    
-    return {ok:true, msg:"Se guardó exitosamente"}
-}
-
-export const guardar = async(_id, title, añosActivos, user, updateConfig) => {
-    const diasFinales = [
-        ...new Set(
-            añosActivos.flatMap(año => [...año.diasActivosStore, ...año.aditionalDaysToAdd])
-        ),
-        ].filter(day => {
-        // Verificar si el día no está en aditionalDaysToRemove
-        return !añosActivos.some(año =>
-            año.aditionalDaysToRemove.some(removedDay =>
-            new Date(day).getTime() === new Date(removedDay).getTime()
-            ));
-        });
-
-    //Generar Hash para ID con días finales
-    const idBD = await generarHashCalendario(diasFinales, user);
-    const calendario = {
-        _id: idBD,
-        cliente: user,
-        titleStore: title,
-        añosStore: añosActivos,
-        fechaActualizacion: new Date(),
-    }
-
-    //Guardar las Capas del Store en la base de datos
-    const error = await updateConfig(_id, calendario);
-    if(error)
-        return {ok:false, msg:error};
-    return {ok:true, msg:"Se guardó exitosamente"}
-}
-
-async function generarHashCalendario(diasFinales, cliente) {
-    // Normaliza el array ordenándolo
-    const diasOrdenados = [...diasFinales].sort();
-
-    // Asegurar que las fechas sean objetos Date
-    const diasOrdenadosDates = diasOrdenados.map(fecha => new Date(fecha));
-    
-    // Convierte a string
-    const dataString = JSON.stringify(diasOrdenadosDates) + cliente;
-    const encoder = new TextEncoder();
-    const data = encoder.encode(dataString);
-
-    // Genera el hash usando SHA-256
-    const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-
-    // Convierte el hash a hexadecimal
-    const hashArray = Array.from(new Uint8Array(hashBuffer));
-    const hashHex = hashArray.map(byte => byte.toString(16).padStart(2, '0')).join('');
-
-    return hashHex;
-}
-
-  
 function formatDateBP(date) {
     // Obtener la fecha en formato 'YYYY-MM-DD HH:mm:ss'
     const year = date.getFullYear();
@@ -126,6 +42,9 @@ function fechasToBp(fechasDeEjecucion = [], fechaInicio, fechaFin) {
     return otherDates;
 }
 
+const xmlEntities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' };
+const escapeXml = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => xmlEntities[character]);
+
 export const createCalendarbp = (fechas = [], title, user, inicio, fin)=> {
 
     const template = {
@@ -144,22 +63,16 @@ export const createCalendarbp = (fechas = [], title, user, inicio, fin)=> {
     }
 
     const replacements = {
-        "NOMBRE":title,
+        "NOMBRE": escapeXml(title),
         "ID": new Date().getMilliseconds(),
         "FECHA": formatDateBP(new Date()),
-        "USUARIO":user,
+        "USUARIO": escapeXml(user),
         "HABILES":"127",
     }
 
-    let templateCharged = {...template};
-
-    for( const key in templateCharged) {
-        for( const key_r in replacements) {
-            if(templateCharged[key].includes(key_r)) {
-                templateCharged[key] = templateCharged[key].replace(key_r, replacements[key_r]);
-            }
-        }
-    }
+    const templateCharged = Object.fromEntries(Object.entries(template).map(([key, value]) => [
+        key, value.replace(/NOMBRE|ID|FECHA|USUARIO|HABILES/g, (placeholder) => replacements[placeholder]),
+    ]));
 
     const startDate = new Date(Number(fin.getFullYear()) + 1, 0, 1);
     

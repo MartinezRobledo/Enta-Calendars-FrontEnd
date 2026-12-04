@@ -9,6 +9,7 @@ import { CALENDAR_EXPORT_FORMATS, createCalendarExport } from '../../components/
 import { calendarApi } from '../../api';
 import { convertDatesToObjects } from '../../store/calendar/calendarSlice';
 import { ALL_CALENDAR_CLIENTS, useCalendarClient } from '../../helpers/calendarClient';
+import { ReuseCalendarDialog } from './ReuseCalendarDialog';
 
 const downloadBlob = (blob, filename) => {
     const link = document.createElement('a');
@@ -33,6 +34,7 @@ const CalendariosMonitor = () => {
     const selectedClient = useCalendarClient(user.name);
     const [selectedCalendars, setSelectedCalendars] = useState([]); // Calendarios seleccionados
     const [selectAll, setSelectAll] = useState(false);
+    const [reuseClient, setReuseClient] = useState('');
     const [extension, setExtension] = useState(() => {
         const requestedFormat = new URLSearchParams(window.location.search).get('format');
         return CALENDAR_EXPORT_FORMATS.some(({ extension: format }) => format === requestedFormat)
@@ -100,7 +102,7 @@ const CalendariosMonitor = () => {
         const files = (await Promise.all(selected.map(async (summary) => {
             try {
                 const calendar = await loadCalendarDetails(summary._id, summary.cliente || selectedClient);
-                return { ...createCalendarExport(calendar, extension, calendar.cliente || user.name), calendarId: calendar._id };
+                return { ...createCalendarExport(calendar, extension, calendar.cliente || user.name), calendarId: calendar._id, client: calendar.cliente };
             } catch (error) {
                 console.error('Error generating file for calendar', summary._id, error);
                 return null;
@@ -116,7 +118,21 @@ const CalendariosMonitor = () => {
             const JSZipModule = await import('jszip');
             const JSZip = JSZipModule.default || JSZipModule;
             const zip = new JSZip();
-            files.forEach(({ filename, blob }) => zip.file(filename, blob));
+            const nameCounts = new Map();
+            files.forEach(({ filename }) => {
+                const key = filename.toLowerCase();
+                nameCounts.set(key, (nameCounts.get(key) || 0) + 1);
+            });
+            const paths = new Set();
+            files.forEach(({ filename, blob, client }) => {
+                const folder = nameCounts.get(filename.toLowerCase()) > 1 ? `${encodeURIComponent(client)}/` : '';
+                let path = folder + filename;
+                for (let suffix = 2; paths.has(path.toLowerCase()); suffix++) {
+                    path = `${folder}${filename.slice(0, -extension.length)} (${suffix})${extension}`;
+                }
+                paths.add(path.toLowerCase());
+                zip.file(path, blob);
+            });
 
             const zipBlob = await zip.generateAsync({ type: 'blob' });
             try {
@@ -261,6 +277,9 @@ const CalendariosMonitor = () => {
                     >
                         Descargar seleccionados
                     </Button>
+                    {selectedClient && selectedClient !== ALL_CALENDAR_CLIENTS && (
+                        <Button variant="outlined" onClick={() => setReuseClient(selectedClient)}>Reutilizar calendario</Button>
+                    )}
                 </Toolbar>
             </Grid>
             <Grid item sx={{ width: '100%' }}>
@@ -289,6 +308,16 @@ const CalendariosMonitor = () => {
                 )}
                 {loadMoreError && <Typography color="error" align="center">No se pudieron cargar más calendarios: {loadMoreError}</Typography>}
             </Grid>
+            {reuseClient === selectedClient && reuseClient && (
+                <ReuseCalendarDialog client={reuseClient}
+                    configurationIds={new Set(calendars.map((calendar) => calendar.configurationId))}
+                    onClose={() => setReuseClient('')}
+                    onLinked={() => {
+                        setReuseClient('');
+                        setSearch('');
+                        if (!search) getCalendars({ client: selectedClient });
+                    }} />
+            )}
         </Grid>
     );
 };

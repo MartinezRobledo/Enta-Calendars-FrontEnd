@@ -145,6 +145,7 @@ export const SimplePaper = ({ papers = [], handleClick, handleDownload, handleDe
 
                 {/* Botón cerrar */}
                 <IconButton
+                  aria-label={`Eliminar ${paper.titleStore}`}
                   sx={{
                     position: 'absolute',
                     top: '8px',
@@ -161,6 +162,7 @@ export const SimplePaper = ({ papers = [], handleClick, handleDownload, handleDe
 
                 {/* Botón descargar */}
                 <IconButton
+                  aria-label={`Descargar ${paper.titleStore}`}
                   sx={{
                     position: 'absolute',
                     bottom: '8px',

@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { useAuthStore, useUiStore, useBD } from '../hooks';
 import { Alert, Box, Button, Stack } from '@mui/material';
-import { SpinModal } from '../components/spinner/spinModal';
+import { SpinModal } from '../components/spinner/SpinModal';
 import UiPathLogo from '../assets/images/uipath-logo.svg';
 import AutomationAnywhereLogo from '../assets/images/Logo-Automation-Anywhere.webp';
 import { ALL_CALENDAR_CLIENTS, getSelectedCalendarClient } from '../helpers/calendarClient';
