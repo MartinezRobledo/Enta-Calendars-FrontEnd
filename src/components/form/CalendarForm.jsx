@@ -12,7 +12,8 @@ import 'sweetalert2/dist/sweetalert2.min.css';
 import Calendar from '../calendar/Calendar';
 import { CapasForm } from './CapasForm';
 import { ActionButtons } from './components/ActionButtons';
-import { CALENDAR_EXPORT_FORMATS, createCalendarExport } from './functions/calendarExports';
+import { CALENDAR_EXPORT_FORMATS, createCalendarExport, getCalendarExportYears } from './functions/calendarExports';
+import { CalendarExportYearsDialog } from './CalendarExportYearsDialog';
 import { useCalendarClient } from '../../helpers/calendarClient';
 import { calendarApi } from '../../api';
 
@@ -86,6 +87,7 @@ const indexAñoRef = useRef(indexaño);
 const añosRef = useRef(añosActivos);
 
 const [showButtons, setShowButtons] = useState(false);
+const [exportFormat, setExportFormat] = useState('');
 const [revision, setRevision] = useState(configurationRevision);
 const [sharedUsage, setSharedUsage] = useState(usageCount);
 const [saving, setSaving] = useState(false);
@@ -164,8 +166,10 @@ const actions = [
     key: 'Exportar',
     icon: <SaveAltIcon />,
     handler: () => {
-      const validado = validarFormulario();
-      if(!validado) return;
+      if (!title.trim()) {
+        Swal.fire('Indica un nombre', 'El calendario necesita un nombre para exportarse.', 'error');
+        return;
+      }
 
       setIsDisabled(true);
       setShowButtons(true);
@@ -274,14 +278,15 @@ const validarFormulario = () => {
   return true;
 }
 
-const exportHandler = (extension) => {
+const exportHandler = (years) => {
   actualizarStore();
   try {
-    const file = createCalendarExport({ titleStore: title, añosStore: añosActivos, cliente: calendarClient }, extension, calendarClient);
+    const file = createCalendarExport({ titleStore: title, añosStore: añosActivos, cliente: calendarClient }, exportFormat, calendarClient, years);
     downloadCalendarFile(file);
   } catch (error) {
     Swal.fire('No se pudo exportar', error.message || 'No se generó el archivo.', 'error');
   } finally {
+    setExportFormat('');
     setIsDisabled(false);
     setShowButtons(false);
   }
@@ -407,7 +412,7 @@ if (!formDataIsValid) {
                       <Button
                         key={extension}
                         variant="contained"
-                        onClick={() => exportHandler(extension)}
+                        onClick={() => setExportFormat(extension)}
                         sx={{
                           color: 'primary.contrastText',
                           backgroundColor: 'primary.main',
@@ -438,6 +443,10 @@ if (!formDataIsValid) {
               </ButtonGroup>
             }
         </Grid>
+        {exportFormat && (
+          <CalendarExportYearsDialog years={getCalendarExportYears({ añosStore: añosActivos })} extension={exportFormat}
+            onClose={() => setExportFormat('')} onExport={exportHandler} />
+        )}
 
         </Grid>
       <Grid item xs={12} md={6} xl={8} sx={{ minWidth: 0 }}>

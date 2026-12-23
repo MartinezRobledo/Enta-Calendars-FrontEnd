@@ -123,7 +123,7 @@ export const AppRouter = () => {
           <Route path="/monitor" element={<CalendarWorkspaceRoute><MonitorPage /></CalendarWorkspaceRoute>} />
           <Route path="/editar" element={<CalendarWorkspaceRoute><EditarPage /></CalendarWorkspaceRoute>} />
           <Route path="/usuarios" element={user.roles?.includes('gerente') ? <UserAdminPage /> : <Navigate to="/monitor" replace />} />
-          <Route path="/feriados" element={user.roles?.includes('gerente') ? <HolidayAdminPage /> : <Navigate to="/monitor" replace />} />
+          <Route path="/feriados" element={user.roles?.some((role) => ['gerente', 'lider'].includes(role)) ? <HolidayAdminPage /> : <Navigate to="/monitor" replace />} />
           <Route path="/auditoria" element={user.roles?.some((role) => ['gerente', 'lider'].includes(role)) ? <AuditPage /> : <Navigate to="/monitor" replace />} />
           <Route path="/ayuda" element={<HelpPage />} />
           <Route path="/*" element={<Navigate to="/" replace />} />

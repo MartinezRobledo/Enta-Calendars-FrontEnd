@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Box, Button, Chip, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material';
 import { Navbar } from '../components';
 import { calendarApi } from '../api';
+import { useAuthStore } from '../hooks';
 import Calendar from '../components/calendar/Calendar';
 
 const currentYear = new Date().getFullYear();
@@ -12,6 +13,8 @@ const asDate = (value) => {
 const asDateOnly = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 
 export const HolidayAdminPage = () => {
+  const { user } = useAuthStore();
+  const canCreateCountry = user.roles?.includes('gerente');
   const [countries, setCountries] = useState([]);
   const [countryCode, setCountryCode] = useState('');
   const [year, setYear] = useState(currentYear);
@@ -83,13 +86,13 @@ export const HolidayAdminPage = () => {
     <Typography variant="h4" sx={{ mb: 3 }}>Administración de feriados</Typography>
     {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}{message && <Alert severity="success" sx={{ mb: 2 }}>{message}</Alert>}
 
-    <Paper component="form" onSubmit={addCountry} sx={{ p: 2, mb: 3 }}>
+    {canCreateCountry && <Paper component="form" onSubmit={addCountry} sx={{ p: 2, mb: 3 }}>
       <Typography variant="h6" sx={{ mb: 1 }}>Agregar país</Typography>
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
         <TextField label="Nombre del país" value={newCountry.name} onChange={(e) => setNewCountry({ ...newCountry, name: e.target.value })} required fullWidth />
         <Button type="submit" variant="outlined">Crear país</Button>
       </Stack>
-    </Paper>
+    </Paper>}
 
     <Paper sx={{ p: 2, mb: 3 }}>
       <Typography variant="h6" sx={{ mb: 1 }}>Países cargados</Typography>

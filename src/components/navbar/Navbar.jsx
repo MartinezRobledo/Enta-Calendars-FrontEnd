@@ -37,7 +37,7 @@ export const Navbar = ()=> {
   const visiblePages = [
     ...pages,
     ...(user.roles?.includes('gerente') ? [{ title: 'Usuarios', path: '/usuarios' }] : []),
-    ...(user.roles?.includes('gerente') ? [{ title: 'Feriados', path: '/feriados' }] : []),
+    ...(user.roles?.some((role) => ['gerente', 'lider'].includes(role)) ? [{ title: 'Feriados', path: '/feriados' }] : []),
     ...(user.roles?.some((role) => ['gerente', 'lider'].includes(role)) ? [{ title: 'Auditoría', path: '/auditoria' }] : []),
   ];
 

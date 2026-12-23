@@ -45,7 +45,7 @@ function fechasToBp(fechasDeEjecucion = [], fechaInicio, fechaFin) {
 const xmlEntities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' };
 const escapeXml = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => xmlEntities[character]);
 
-export const createCalendarbp = (fechas = [], title, user, inicio, fin)=> {
+export const createCalendarbp = (fechas = [], title, user, inicio, fin, excludedDates)=> {
 
     const template = {
         calendar: "<calendar id='ID' name='NOMBRE' xmlns='http://www.blueprism.co.uk/product/calendar'>",
@@ -74,14 +74,14 @@ export const createCalendarbp = (fechas = [], title, user, inicio, fin)=> {
         key, value.replace(/NOMBRE|ID|FECHA|USUARIO|HABILES/g, (placeholder) => replacements[placeholder]),
     ]));
 
-    const startDate = new Date(Number(fin.getFullYear()) + 1, 0, 1);
-    
-    const otherDates = fechasToBp(fechas, inicio, fin);
+    const otherDates = excludedDates ?? [
+        ...fechasToBp(fechas, inicio, fin),
+        new Date(Number(fin.getFullYear()) + 1, 0, 1),
+    ].map(date => date.toISOString().split('T')[0]);
 
     // Crear la estructura de <other-holidays> con las fechas en formato <other-date>
     const otherHolidays = '<other-holidays>\n' +
-    otherDates.map(fecha => `<other-date value='${new Date(fecha).toISOString().split('T')[0]}' />\n`).join('') +
-    `<other-date value='${new Date(startDate).toISOString().split('T')[0]}' />\n` +
+    otherDates.map(fecha => `<other-date value='${fecha}' />\n`).join('') +
     '</other-holidays>';
 
     // Reemplazo other holidays

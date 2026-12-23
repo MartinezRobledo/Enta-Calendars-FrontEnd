@@ -5,7 +5,8 @@ import { useAuthStore, useBD, useCalendarStore, useConfigEditStore } from '../..
 import { useNavigate } from 'react-router-dom';
 import Swal from 'sweetalert2/dist/sweetalert2.js';
 import 'sweetalert2/dist/sweetalert2.min.css';
-import { CALENDAR_EXPORT_FORMATS, createCalendarExport } from '../../components/form/functions/calendarExports';
+import { CALENDAR_EXPORT_FORMATS, createCalendarExport, getCalendarExportYears } from '../../components/form/functions/calendarExports';
+import { CalendarExportYearsDialog } from '../../components/form/CalendarExportYearsDialog';
 import { calendarApi } from '../../api';
 import { convertDatesToObjects } from '../../store/calendar/calendarSlice';
 import { ALL_CALENDAR_CLIENTS, useCalendarClient } from '../../helpers/calendarClient';
@@ -35,6 +36,8 @@ const CalendariosMonitor = () => {
     const [selectedCalendars, setSelectedCalendars] = useState([]); // Calendarios seleccionados
     const [selectAll, setSelectAll] = useState(false);
     const [reuseClient, setReuseClient] = useState('');
+    const [exportSelection, setExportSelection] = useState(null);
+    const [exportBusy, setExportBusy] = useState(false);
     const [extension, setExtension] = useState(() => {
         const requestedFormat = new URLSearchParams(window.location.search).get('format');
         return CALENDAR_EXPORT_FORMATS.some(({ extension: format }) => format === requestedFormat)
@@ -89,31 +92,21 @@ const CalendariosMonitor = () => {
         setExtension(ext);
     };
 
-    const handleDownloadSelected = async () => {
-        if (selectedCalendars.length === 0) return;
-
-        if (selectedCalendars.length === 1) {
-            const calendar = calendars.find(c => c._id === selectedCalendars[0]);
-            if (calendar) descargarCalendar(calendar, extension);
-            return;
+    const openExport = async (selected) => {
+        if (!selected.length || exportBusy || exportSelection) return;
+        setExportBusy(true);
+        try {
+            const details = await Promise.all(selected.map(({ _id, cliente }) => loadCalendarDetails(_id, cliente || selectedClient)));
+            const years = [...new Set(details.flatMap(getCalendarExportYears))].sort((a, b) => a - b);
+            setExportSelection({ details, years, extension });
+        } catch (error) {
+            Swal.fire('No se pudo preparar la exportación', error.response?.data?.msg || 'No se pudieron cargar los calendarios seleccionados.', 'error');
+        } finally {
+            setExportBusy(false);
         }
+    };
 
-        const selected = selectedCalendars.map(calendarId => calendars.find(c => c._id === calendarId)).filter(Boolean);
-        const files = (await Promise.all(selected.map(async (summary) => {
-            try {
-                const calendar = await loadCalendarDetails(summary._id, summary.cliente || selectedClient);
-                return { ...createCalendarExport(calendar, extension, calendar.cliente || user.name), calendarId: calendar._id, client: calendar.cliente };
-            } catch (error) {
-                console.error('Error generating file for calendar', summary._id, error);
-                return null;
-            }
-        }))).filter(Boolean);
-
-        if (files.length === 0) {
-            alert('No se pudieron generar los archivos para descargar');
-            return;
-        }
-
+    const downloadZip = async (files, extension) => {
         try {
             const JSZipModule = await import('jszip');
             const JSZip = JSZipModule.default || JSZipModule;
@@ -160,14 +153,29 @@ const CalendariosMonitor = () => {
         }
     };
 
-    const descargarCalendar = async (calendar, ext) => {
+    const exportCalendars = async (years) => {
+        const { details, extension: format } = exportSelection;
+        setExportSelection(null);
+        setExportBusy(true);
         try {
-            const fullCalendar = await loadCalendarDetails(calendar._id, calendar.cliente || selectedClient);
-            const file = createCalendarExport(fullCalendar, ext, fullCalendar.cliente || user.name);
-            await registerCalendarExport([calendar._id], ext);
-            downloadBlob(file.blob, file.filename);
+            const files = details
+                .filter((calendar) => getCalendarExportYears(calendar).some((year) => years.includes(year)))
+                .map((calendar) => ({
+                    ...createCalendarExport(calendar, format, calendar.cliente || user.name, years),
+                    calendarId: calendar._id,
+                    client: calendar.cliente,
+                }));
+            if (details.length > 1) {
+                await downloadZip(files, format);
+            } else {
+                const [file] = files;
+                await registerCalendarExport([file.calendarId], format);
+                downloadBlob(file.blob, file.filename);
+            }
         } catch (error) {
             Swal.fire('No se pudo exportar', error.response?.data?.msg || error.message || 'No se descargó el archivo.', 'error');
+        } finally {
+            setExportBusy(false);
         }
     };
 
@@ -272,8 +280,8 @@ const CalendariosMonitor = () => {
                         variant="contained"
                         color="secondary"
                         sx={{ ml: 2 }}
-                        onClick={handleDownloadSelected}
-                        disabled={selectedCalendars.length === 0}
+                        onClick={() => openExport(calendars.filter(({ _id }) => selectedCalendars.includes(_id)))}
+                        disabled={selectedCalendars.length === 0 || exportBusy}
                     >
                         Descargar seleccionados
                     </Button>
@@ -287,7 +295,7 @@ const CalendariosMonitor = () => {
                     papers={calendars}
                     handleClick={(calendar) => verCalendar(calendar)}
                     handleDelete={(calendar) => eliminarCalendar(calendar)}
-                    handleDownload={(calendar) => descargarCalendar(calendar, extension)}
+                    handleDownload={(calendar) => openExport([calendar])}
                     selectedIds={selectedCalendars}
                     setSelectedIds={setSelectedCalendars}
                     selectAll={selectAll}
@@ -308,6 +316,10 @@ const CalendariosMonitor = () => {
                 )}
                 {loadMoreError && <Typography color="error" align="center">No se pudieron cargar más calendarios: {loadMoreError}</Typography>}
             </Grid>
+            {exportSelection && (
+                <CalendarExportYearsDialog years={exportSelection.years} extension={exportSelection.extension}
+                    multiple={exportSelection.details.length > 1} onClose={() => setExportSelection(null)} onExport={exportCalendars} />
+            )}
             {reuseClient === selectedClient && reuseClient && (
                 <ReuseCalendarDialog client={reuseClient}
                     configurationIds={new Set(calendars.map((calendar) => calendar.configurationId))}

@@ -63,7 +63,7 @@ export const HelpPage = () => {
             'Define el inicio y el fin del calendario. Selecciona los días de la semana o marca Todos los días.',
             'Si hace falta, agrega una Regla de días para elegir fechas específicas del mes.',
             'También puedes ajustar fechas directamente en el calendario: clic izquierdo para forzar un día a incluirse; presiona la ruedita del mouse (clic del medio, sin girarla) para forzarlo a excluirse. Repite la acción para quitar el ajuste manual.',
-            'Revisa el resultado en el calendario y presiona Crear para guardarlo. Exportar descarga el calendario en el formato elegido.',
+            'Revisa el resultado en el calendario y presiona Crear para guardarlo. Para descargarlo, pulsa Exportar y elige el formato y los años.',
           ]} />
           <Stack direction="row" flexWrap="wrap" gap={1} sx={{ mt: 1 }}>
             <Chip label="Naranja: día calculado por las reglas" color="secondary" />
@@ -99,7 +99,7 @@ export const HelpPage = () => {
           <Steps items={[
             'En Monitor, busca por nombre. Selecciona una tecnología para elegir el formato de descarga.',
             'Abre una tarjeta para revisar o editar el calendario. Los cambios se guardan desde Editar con Guardar.',
-            'Usa el ícono de descarga de una tarjeta o selecciona varios calendarios y pulsa Descargar seleccionados. La descarga múltiple llega en un archivo ZIP.',
+            'Usa el ícono de descarga de una tarjeta o pulsa Descargar seleccionados. Elige uno o más años. La descarga múltiple llega en un archivo ZIP.',
             'El botón de eliminar realiza una eliminación lógica. Un líder o gerente puede restaurar el calendario desde Auditoría.',
           ]} />
           <Typography variant="subtitle2" sx={{ mt: 2, mb: 1 }}>Formatos disponibles</Typography>
@@ -110,10 +110,13 @@ export const HelpPage = () => {
           </Stack>
         </HelpSection>
 
-        {isManager && <HelpSection title="Administrar feriados y usuarios">
+        {canSeeAudit && <HelpSection title={isManager ? 'Administrar feriados y usuarios' : 'Administrar feriados'}>
           <List dense disablePadding>
-            <ListItem disableGutters><ListItemText primary="Feriados: en Feriados selecciona un país y año, marca o desmarca días en el calendario y guarda. Agrega un país escribiendo su nombre." /></ListItem>
-            <ListItem disableGutters><ListItemText primary="Usuarios: en Usuarios crea cuentas, asigna o cambia el rol y desactiva usuarios existentes. No hay registro público." /></ListItem>
+            <ListItem disableGutters><ListItemText primary="En Feriados selecciona un país y año, marca o desmarca días en el calendario y guarda." /></ListItem>
+            {isManager && <>
+              <ListItem disableGutters><ListItemText primary="Para agregar un país, escribe su nombre y pulsa Crear país." /></ListItem>
+              <ListItem disableGutters><ListItemText primary="En Usuarios puedes crear cuentas, cambiar roles y desactivar usuarios." /></ListItem>
+            </>}
           </List>
         </HelpSection>}
 
@@ -126,8 +129,8 @@ export const HelpPage = () => {
         <HelpSection title="Roles y apariencia">
           <List dense disablePadding>
             <ListItem disableGutters><ListItemText primary="Desarrollador: crea, consulta, edita y exporta calendarios." /></ListItem>
-            <ListItem disableGutters><ListItemText primary="Líder: tiene las funciones de calendario y acceso a Auditoría." /></ListItem>
-            <ListItem disableGutters><ListItemText primary="Gerente: además puede administrar usuarios y feriados." /></ListItem>
+            <ListItem disableGutters><ListItemText primary="Líder: también puede consultar Auditoría y actualizar feriados." /></ListItem>
+            <ListItem disableGutters><ListItemText primary="Gerente: también puede administrar usuarios y crear países para feriados." /></ListItem>
           </List>
           <Typography sx={{ mt: 1 }}>
             Para cambiar entre tema claro y oscuro, abre el menú del avatar y activa Modo oscuro. La preferencia queda guardada.

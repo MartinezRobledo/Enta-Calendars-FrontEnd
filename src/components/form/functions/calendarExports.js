@@ -10,6 +10,10 @@ export const CALENDAR_EXPORT_FORMATS = [
   { extension: '.txt', label: 'Automation Anywhere' },
 ];
 
+export const getCalendarExportYears = (calendar) =>
+  [...new Set((calendar.añosStore || []).map(({ año }) => Number(año))
+    .filter((year) => Number.isInteger(year) && year >= 1000 && year <= 9999))].sort((a, b) => a - b);
+
 const formatDateKey = (value) => {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return null;
@@ -74,10 +78,32 @@ const getCalendarBounds = (years, title) => {
 };
 
 /** Creates the same export payload used for individual calendar downloads. */
-export const createCalendarExport = (calendar, extension, userName) => {
-  const years = calendar.añosStore;
-  const dates = getActiveDates(years);
+export const createCalendarExport = (calendar, extension, userName, selectedYears) => {
+  const selection = selectedYears && new Set(selectedYears.map(Number));
+  const years = selection
+    ? (calendar.añosStore || []).filter(({ año }) => selection.has(Number(año)))
+    : calendar.añosStore;
+  if (selection && !years.length) throw new Error('El calendario no tiene datos para los años seleccionados.');
+
+  const dates = getActiveDates(years).filter(date => !selection || selection.has(date.getFullYear()));
   const filename = calendar.titleStore.trim().replace(/[/\\:*?"<>|]/g, '_') + extension;
+
+  if (selection && (extension === '.bprelease' || extension === '.csv')) {
+    const activeDateKeys = new Set(dates.map(formatDateKey));
+    const excludedDates = [...new Set(years.flatMap((year) => {
+      const bounds = getCalendarBounds([year], calendar.titleStore);
+      const start = new Date(Math.max(+bounds.start, +new Date(Number(year.año), 0, 1)));
+      const end = new Date(Math.min(+bounds.finish, +new Date(Number(year.año), 11, 31, 23, 59, 59)));
+      if (end < start) throw new Error(`El calendario "${calendar.titleStore}" no tiene un rango válido para ${year.año}.`);
+      return eachDayOfInterval({ start, end }).map(formatDateKey).filter(date => !activeDateKeys.has(date));
+    }))].sort();
+
+    if (extension === '.csv') {
+      return { blob: new Blob([['ExcludedDate', ...excludedDates].join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8;' }), filename };
+    }
+
+    return { blob: createBpreleaseBlob(createCalendarbp(dates, calendar.titleStore, userName, undefined, undefined, excludedDates)), filename };
+  }
 
   if (extension === '.bprelease') {
     const { start, finish } = getCalendarBounds(years, calendar.titleStore);
